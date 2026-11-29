@@ -6,6 +6,8 @@ const reviewManifest = readFileSync(
 );
 
 export default defineConfig({
+  // GitHub Pages serves the game under /halcyon/; everything else keeps "/".
+  base: process.env.HALCYON_BASE || "/",
   build: { target: "es2022" },
   plugins: [
     {

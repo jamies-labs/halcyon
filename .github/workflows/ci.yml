@@ -5,7 +5,8 @@ on:
     branches: [main]
 jobs:
   gate:
-    runs-on: [self-hosted, linux, x64, keelen]
+    # GitHub hosted: the public repo cannot use the org's self-hosted groups.
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
