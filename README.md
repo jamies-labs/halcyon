@@ -6,7 +6,7 @@ You are the last awake crew member aboard the ISV _Halcyon_. Your agent becomes 
 
 ## Play it
 
-**Live game:** [halcyon-opal.vercel.app](https://halcyon-opal.vercel.app/)
+**Live game:** [jamies-labs.github.io/halcyon](https://jamies-labs.github.io/halcyon/)
 
 **Recorded full playthrough:** [YouTube](https://youtu.be/5XmZJRSN-l0)
 
@@ -17,7 +17,7 @@ You are the last awake crew member aboard the ISV _Halcyon_. Your agent becomes 
 
 `Flight recorder — mission history (optional)` is a view-only recap of tool calls and crew actions. It is not required to complete normal crew play. `Test console (optional — not part of normal play)` exposes the simulator when a WebMCP host is unavailable; it is a training and debugging aid, not proof that native WebMCP is active.
 
-For a short judging pass, open `https://halcyon-opal.vercel.app/?sim=1&fast=1&ch=N` and replace `N` with a chapter from `1` through `6`. This explicit training route seeds the selected chapter's prerequisites, shortens timers, and marks the run as a simulation. The plain URL always starts or resumes the real sequential campaign.
+For a short judging pass, open `https://jamies-labs.github.io/halcyon/?sim=1&fast=1&ch=N` and replace `N` with a chapter from `1` through `6`. This explicit training route seeds the selected chapter's prerequisites, shortens timers, and marks the run as a simulation. The plain URL always starts or resumes the real sequential campaign.
 
 ## How it uses WebMCP
 
