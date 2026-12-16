@@ -6,6 +6,7 @@ import { T } from "../../src/game/timings";
 import type { AudioEngine } from "../../src/audio/engine";
 import type { Recorder } from "../../src/ui/recorder";
 import type { Speaker } from "../../src/ui/speaker";
+import { outcomeSummary } from "../../src/ui/outcome";
 import { ToolRegistry } from "../../src/webmcp/registry";
 
 type Listener = (event: Event) => void;
@@ -16,7 +17,9 @@ class FakeElement {
   readonly attributes = new Map<string, string>();
   readonly classList = { toggle: vi.fn() };
   readonly style = { setProperty: vi.fn() };
+  readonly focus = vi.fn();
   textContent = "";
+  private readonly capturedPointers = new Set<number>();
 
   append(...children: FakeElement[]): void {
     this.children.push(...children);
@@ -26,9 +29,17 @@ class FakeElement {
     this.attributes.set(name, value);
   }
 
-  setPointerCapture(): void {}
+  setPointerCapture(id: number): void {
+    this.capturedPointers.add(id);
+  }
 
-  releasePointerCapture(): void {}
+  hasPointerCapture(id: number): boolean {
+    return this.capturedPointers.has(id);
+  }
+
+  releasePointerCapture(id: number): void {
+    this.capturedPointers.delete(id);
+  }
 
   addEventListener(type: string, listener: Listener): void {
     this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]);
@@ -61,12 +72,98 @@ function chapterContext(stage: HTMLElement): ChapterCtx {
   };
 }
 
+function mountTwoManRule() {
+  vi.useFakeTimers();
+  vi.setSystemTime(0);
+  const documentEvents = Object.assign(new FakeElement(), { hidden: false });
+  const windowEvents = new FakeElement();
+  vi.stubGlobal(
+    "document",
+    Object.assign(documentEvents, {
+      createElement: () => new FakeElement(),
+      createTextNode: (text: string) =>
+        Object.assign(new FakeElement(), { textContent: text }),
+    }),
+  );
+  vi.stubGlobal(
+    "window",
+    Object.assign(windowEvents, {
+      setInterval: globalThis.setInterval,
+      clearInterval: globalThis.clearInterval,
+      setTimeout: globalThis.setTimeout,
+      clearTimeout: globalThis.clearTimeout,
+    }),
+  );
+  const stage = new FakeElement();
+  const ctx = chapterContext(stage as unknown as HTMLElement);
+  CHAPTERS[5]!.mount(ctx);
+  const tools = CHAPTERS[5]!.tools(ctx);
+  ctx.registry.setTools(tools);
+  const control = (id: string): FakeElement => {
+    const pending = [stage];
+    for (const node of pending) {
+      if (node.attributes.get("data-testid") === id) return node;
+      pending.push(...node.children);
+    }
+    throw new Error(`Chapter 5 did not mount [data-testid=${id}]`);
+  };
+  const pointer = (
+    side: "left" | "right",
+    type: string,
+    pointerId = 1,
+    button = 0,
+  ) => {
+    const target = control(`vent-${side}`);
+    if (type === "lostpointercapture") target.releasePointerCapture(pointerId);
+    target.dispatch(type, { type, pointerId, button } as PointerEvent);
+  };
+  const key = (
+    type: "keydown" | "keyup",
+    code = "Space",
+    repeat = false,
+    target?: Pick<HTMLElement, "closest">,
+  ) => {
+    const preventDefault = vi.fn();
+    windowEvents.dispatch(type, {
+      code,
+      repeat,
+      target,
+      preventDefault,
+    } as unknown as KeyboardEvent);
+    return preventDefault;
+  };
+  const progress = () => control("hold-ring").attributes.get("aria-valuenow");
+  const state = (side: "left" | "right") =>
+    control(`vent-${side}-state`).textContent;
+  const reason = () => control("ch5-reset-status").textContent;
+  const ready = () =>
+    control("ch5-crew-ready").dispatch("click", new Event("click"));
+  const arm = async () =>
+    (await ctx.registry.invoke("arm_purge", {}, "sim")).outcome;
+  return {
+    ctx,
+    control,
+    documentEvents,
+    windowEvents,
+    pointer,
+    key,
+    progress,
+    state,
+    reason,
+    ready,
+    arm,
+  };
+}
+
 describe("Chapter 5 Two-Man Rule", () => {
   const originalDocument = globalThis.document;
   const originalWindow = globalThis.window;
 
   afterEach(() => {
+    CHAPTERS[5]?.unmount();
     vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
     Object.defineProperty(globalThis, "document", {
       configurable: true,
       value: originalDocument,
@@ -82,6 +179,251 @@ describe("Chapter 5 Two-Man Rule", () => {
       initialState().flags["drive.purged"],
       "a lone handle must leave the observable purge state false, not unset",
     ).toBe(false);
+  });
+
+  it("requires_armed_continuous_two_control_overlap", async () => {
+    const { ctx, control, pointer, key, progress, ready, arm } =
+      mountTwoManRule();
+    const purged = () => ctx.store.get().flags["drive.purged"];
+    expect(await arm()).toMatchObject({ ok: false, code: "CREW_NOT_READY" });
+    ready();
+    for (const side of ["left", "right"]) {
+      control(`vent-${side}`).dispatch("click", new Event("click"));
+    }
+    await vi.advanceTimersByTimeAsync(T.holdMs);
+    expect(
+      purged(),
+      "clicking both vents and acknowledging ready cannot purge",
+    ).toBe(false);
+
+    pointer("left", "pointerdown");
+    key("keydown");
+    await vi.advanceTimersByTimeAsync(T.holdMs);
+    expect(progress(), "an unarmed chord cannot start the hold").toBe("0");
+    expect(purged(), "an unarmed chord cannot purge").toBe(false);
+
+    // Start the arm at 55, then release the pre-held chord.
+    vi.setSystemTime(0);
+    expect(await arm()).toMatchObject({ ok: true });
+    pointer("left", "pointerup");
+    key("keyup");
+    pointer("left", "pointerdown", 1, 2);
+    key("keydown");
+    await vi.advanceTimersByTimeAsync(T.holdMs);
+    expect(purged(), "a secondary pointer button plus Space cannot purge").toBe(
+      false,
+    );
+    key("keyup");
+
+    pointer("left", "pointerdown");
+    await vi.advanceTimersByTimeAsync(T.holdMs);
+    expect(purged(), "an armed lone pointer cannot purge").toBe(false);
+    key("keydown");
+    await vi.advanceTimersByTimeAsync(T.holdMs - 50);
+    expect(purged(), "an overlap interrupted 50ms early cannot purge").toBe(
+      false,
+    );
+    key("keyup");
+    expect(progress(), "release immediately returns progress to zero").toBe(
+      "0",
+    );
+
+    // Start off the 50ms UI refresh cadence and jump the wall clock mid-hold.
+    await vi.advanceTimersByTimeAsync(17);
+    key("keydown");
+    vi.setSystemTime(120_000);
+    await vi.advanceTimersByTimeAsync(T.holdMs - 1);
+    expect(
+      purged(),
+      "elapsed time from the old hold or wall clock cannot count",
+    ).toBe(false);
+    expect(progress(), "an unfinished hold never displays 100%").not.toBe(
+      "100",
+    );
+    await vi.advanceTimersByTimeAsync(1);
+    expect(purged(), "the full uninterrupted new overlap purges").toBe(true);
+    expect(progress()).toBe("100");
+    expect(ctx.complete).toHaveBeenCalledOnce();
+    key("keyup");
+    pointer("left", "pointerup");
+    expect(
+      progress(),
+      "releasing after completion keeps the result visible",
+    ).toBe("100");
+  });
+
+  it("arms inside the inclusive pressure band and rejects values just outside", async () => {
+    const { arm, ready } = mountTwoManRule();
+    ready();
+    const elapsedAtThirty =
+      12_000 * ((Math.PI + Math.asin(25 / 35)) / (2 * Math.PI));
+    const clock = vi.spyOn(Date, "now");
+    for (const [label, elapsed, ok] of [
+      ["30", elapsedAtThirty, true],
+      ["just below 30", elapsedAtThirty + 1, false],
+      ["55", 0, true],
+      ["just above 55", 1, false],
+    ] as const) {
+      clock.mockReturnValue(elapsed);
+      const result = await arm();
+      expect(result.ok, `arm_purge at pressure ${label}`).toBe(ok);
+      if (!ok) expect(result).toMatchObject({ code: "PRESSURE_OUT_OF_BAND" });
+    }
+  });
+
+  it("keeps live gauge readings out of the visible tool summaries", async () => {
+    const { arm, ctx, ready } = mountTwoManRule();
+    ready();
+    vi.setSystemTime(3_000);
+    const reading = (await ctx.registry.invoke("read_gauge", {}, "agent"))
+      .outcome;
+    expect(reading).toMatchObject({ ok: true, data: { pressure: 90 } });
+    expect(outcomeSummary(reading)).toContain("crew_ready=true");
+    expect(outcomeSummary(reading)).not.toContain("pressure=90");
+    expect(outcomeSummary(reading)).not.toContain("safe_band");
+    const rejected = await arm();
+    expect(rejected).toMatchObject({
+      ok: false,
+      code: "PRESSURE_OUT_OF_BAND",
+      detail: "Drive pressure is outside the safe band.",
+    });
+    expect(outcomeSummary(rejected)).not.toContain("90.0");
+  });
+
+  it("moves focus to the first vent after crew ready and leaves Space usable in other controls", () => {
+    const { control, key, ready, state } = mountTwoManRule();
+    ready();
+    expect(control("vent-left").focus).toHaveBeenCalledOnce();
+    const outside = {
+      closest: vi.fn(() => control("ch5-crew-ready") as unknown as HTMLElement),
+    };
+    expect(key("keydown", "Space", false, outside)).not.toHaveBeenCalled();
+    expect(
+      state("right"),
+      "Space in a non-vent control does not hold VENT B",
+    ).toBe("READY");
+  });
+
+  it.each([
+    ["pointerup", "pointer released"],
+    ["pointerleave", "pointer left the vent"],
+    ["pointercancel", "pointer cancelled"],
+    ["lostpointercapture", "pointer capture lost"],
+    ["focus loss", "vent lost focus"],
+    ["Space focus loss", "vent lost focus"],
+    ["Space release", "Space up"],
+    ["window blur", "Window lost focus"],
+    ["page hidden", "Page became hidden"],
+  ])(
+    "resets_held_state_for_capture_loss_blur_and_space_release (%s)",
+    async (action, cause) => {
+      const {
+        documentEvents,
+        windowEvents,
+        control,
+        pointer,
+        key,
+        progress,
+        state,
+        reason,
+        ready,
+        arm,
+      } = mountTwoManRule();
+      ready();
+      expect((await arm()).ok).toBe(true);
+      key("keyup");
+      expect(
+        state("right"),
+        "a release for a key we never held is ignored",
+      ).toBe("READY");
+      expect(reason()).toContain("Purge armed");
+
+      key("keydown");
+      pointer("left", "pointerdown");
+      const left = control("vent-left");
+      const right = control("vent-right");
+      expect(left.hasPointerCapture(1), "VENT A owns the active pointer").toBe(
+        true,
+      );
+      right.dispatch("blur", { relatedTarget: left } as unknown as FocusEvent);
+      expect(
+        state("right"),
+        "focus passing between vents preserves Space",
+      ).toBe("HELD");
+      pointer("left", "pointerup", 99);
+      expect(state("left"), "a foreign pointer cannot release VENT A").toBe(
+        "HELD",
+      );
+      await vi.advanceTimersByTimeAsync(200);
+      const previousProgress = Number(progress());
+      expect(
+        previousProgress,
+        "the hold must be in progress before interruption",
+      ).toBeGreaterThan(0);
+      key("keydown", "Space", true);
+      expect(Number(progress()), "Space repeat must not restart the hold").toBe(
+        previousProgress,
+      );
+
+      if (action === "focus loss") left.dispatch("blur", new Event("blur"));
+      else if (action === "Space focus loss")
+        right.dispatch("blur", new Event("blur"));
+      else if (action === "window blur")
+        windowEvents.dispatch("blur", new Event("blur"));
+      else if (action === "page hidden") {
+        documentEvents.hidden = true;
+        documentEvents.dispatch(
+          "visibilitychange",
+          new Event("visibilitychange"),
+        );
+      } else if (action === "Space release") key("keyup");
+      else pointer("left", action);
+
+      expect(progress(), `${action} resets the overlap`).toBe("0");
+      expect(reason(), `${action} is explained to the crew`).toContain(cause);
+      const spaceLost =
+        action === "Space release" || action === "Space focus loss";
+      expect(state("left")).toBe(spaceLost ? "HELD" : "RELEASED");
+      expect(state("right")).toBe(
+        spaceLost || action === "window blur" || action === "page hidden"
+          ? "RELEASED"
+          : "HELD",
+      );
+      expect(left.hasPointerCapture(1)).toBe(spaceLost);
+
+      if (!spaceLost) pointer("left", "lostpointercapture");
+      key("keydown", "Space", true);
+      expect(
+        progress(),
+        "trailing capture loss and key repeat cannot restart the hold",
+      ).toBe("0");
+      expect(
+        reason(),
+        "a trailing event cannot overwrite the deciding cause",
+      ).toContain(cause);
+    },
+  );
+
+  it("keeps a vent held while its other active input remains down", async () => {
+    const { control, pointer, key, progress, state, reason, ready, arm } =
+      mountTwoManRule();
+    ready();
+    expect((await arm()).ok).toBe(true);
+    pointer("left", "pointerdown");
+    pointer("right", "pointerdown", 2);
+    key("keydown");
+    await vi.advanceTimersByTimeAsync(200);
+    const previousProgress = Number(progress());
+    expect(previousProgress).toBeGreaterThan(0);
+    pointer("right", "pointercancel", 2);
+    expect(control("vent-right").hasPointerCapture(2)).toBe(false);
+    expect(state("right")).toBe("HELD");
+    expect(progress()).toBe(String(previousProgress));
+    key("keyup");
+    expect(state("right")).toBe("RELEASED");
+    expect(state("left")).toBe("HELD");
+    expect(progress()).toBe("0");
+    expect(reason()).toContain("Space up");
   });
 
   it("declares the Two-Man Rule agent and crew handoff across tools, vents, and broadcast", async () => {
@@ -127,7 +469,8 @@ describe("Chapter 5 Two-Man Rule", () => {
     expect(await arm.execute({})).toMatchObject({
       ok: false,
       code: "CREW_NOT_READY",
-      state_consequence: "The purge remains unarmed and drive.purged remains false.",
+      state_consequence:
+        "The purge remains unarmed and drive.purged remains false.",
     });
 
     const ready = stage.children[0]?.children[2];
@@ -226,7 +569,7 @@ describe("Chapter 5 Two-Man Rule", () => {
     expect(left, "the mounted surface must expose the left vent").toBeDefined();
     ready?.dispatch("click", new Event("click"));
     expect((await arm!.execute({})).ok).toBe(true);
-    left!.dispatch("pointerdown", { pointerId: 1 } as PointerEvent);
+    left!.dispatch("pointerdown", { pointerId: 1, button: 0 } as PointerEvent);
     dispatchWindow("keydown", {
       code: "Space",
       preventDefault: vi.fn(),
@@ -238,6 +581,10 @@ describe("Chapter 5 Two-Man Rule", () => {
       (await arm!.execute({})).ok,
       "re-arming inside the safe band must succeed",
     ).toBe(true);
+    expect(
+      left!.hasPointerCapture(1),
+      "re-arming releases the old pointer capture",
+    ).toBe(false);
     await vi.advanceTimersByTimeAsync(T.holdMs - 50);
     expect(
       context.store.get().flags["drive.purged"],
@@ -250,12 +597,15 @@ describe("Chapter 5 Two-Man Rule", () => {
       "re-arming must clear pre-held inputs instead of carrying them forward",
     ).toBe(false);
 
-    left!.dispatch("pointerup", { pointerId: 1, type: "pointerup" } as PointerEvent);
+    left!.dispatch("pointerup", {
+      pointerId: 1,
+      type: "pointerup",
+    } as PointerEvent);
     dispatchWindow("keyup", {
       code: "Space",
       preventDefault: vi.fn(),
     } as unknown as KeyboardEvent);
-    left!.dispatch("pointerdown", { pointerId: 2 } as PointerEvent);
+    left!.dispatch("pointerdown", { pointerId: 2, button: 0 } as PointerEvent);
     dispatchWindow("keydown", {
       code: "Space",
       repeat: false,

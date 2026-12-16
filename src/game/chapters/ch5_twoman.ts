@@ -5,6 +5,11 @@ import { FLAGS, type Chapter, type ChapterCtx } from "./types";
 
 const PERIOD_MS = FAST ? 3_000 : 12_000;
 const SAFE_BAND = [30, 55] as const;
+const POINTER_RELEASE_REASONS: Record<string, string> = {
+  pointerleave: "pointer left the vent",
+  pointercancel: "pointer cancelled",
+  lostpointercapture: "pointer capture lost",
+};
 type VentSide = "left" | "right";
 type InputSource = "pointer" | "keyboard";
 type VentState = "READY" | "HELD" | "RELEASED";
@@ -13,13 +18,14 @@ let startedAt = 0;
 let armedUntil = 0;
 let crewReady = false;
 let purgeComplete = false;
-let bothSince: number | null = null;
+let overlap: { startedAt: number; timer: number } | null = null;
 let watch: number | null = null;
 let disarmTimer: number | null = null;
 let armGeneration = 0;
 let cleanup: Array<() => void> = [];
-let leftSources = new Set<InputSource>();
-let rightSources = new Set<InputSource>();
+const leftSources = new Set<InputSource>();
+const rightSources = new Set<InputSource>();
+const pointerIds: Record<VentSide, number | null> = { left: null, right: null };
 let leftState: VentState = "READY";
 let rightState: VentState = "READY";
 let resetCause = "Waiting for crew-ready acknowledgement.";
@@ -46,7 +52,7 @@ function isInSafeBand(value: number): boolean {
 }
 
 function isArmed(): boolean {
-  return Date.now() < armedUntil;
+  return performance.now() < armedUntil;
 }
 
 function sourcesFor(side: VentSide): Set<InputSource> {
@@ -54,7 +60,7 @@ function sourcesFor(side: VentSide): Set<InputSource> {
 }
 
 function setProgress(value: number): void {
-  const percentage = Math.round(Math.max(0, Math.min(1, value)) * 100);
+  const percentage = Math.floor(value * 100);
   ring?.style.setProperty("--hold-progress", String(percentage / 100));
   ring?.setAttribute("aria-valuenow", String(percentage));
   ring?.setAttribute("aria-valuetext", `${percentage}% complete`);
@@ -66,7 +72,8 @@ function renderVentState(side: VentSide): void {
   const control = side === "left" ? leftControl : rightControl;
   const status = side === "left" ? leftStatus : rightStatus;
   const name = side === "left" ? "VENT A" : "VENT B";
-  if (status) status.textContent = state;
+  if (!status || status.textContent === state) return;
+  status.textContent = state;
   control?.classList.toggle("vent-held", state === "HELD");
   control?.setAttribute("aria-pressed", String(state === "HELD"));
   control?.setAttribute(
@@ -82,22 +89,70 @@ function updateSurface(): void {
   leftControl?.classList.toggle("vent-armed", armed);
   rightControl?.classList.toggle("vent-armed", armed);
   if (armCountdown) {
-    armCountdown.textContent = purgeComplete
+    const countdown = purgeComplete
       ? "PURGE COMPLETE — drive pressure is safe."
       : armed
-      ? `ARMED — ${(Math.max(0, armedUntil - Date.now()) / 1_000).toFixed(1)} seconds remaining`
-      : crewReady
-        ? "Crew ready — waiting for HALCYON to arm the full window."
-        : "Not armed — acknowledge crew ready first.";
+        ? `ARMED — ${(Math.max(0, armedUntil - performance.now()) / 1_000).toFixed(1)} seconds remaining`
+        : crewReady
+          ? "Crew ready — waiting for HALCYON to arm the full window."
+          : "Not armed — acknowledge crew ready first.";
+    if (armCountdown.textContent !== countdown)
+      armCountdown.textContent = countdown;
   }
-  if (resetStatus) resetStatus.textContent = resetCause;
+  if (resetStatus && resetStatus.textContent !== resetCause)
+    resetStatus.textContent = resetCause;
+}
+
+function clearOverlap(): void {
+  if (overlap) window.clearTimeout(overlap.timer);
+  overlap = null;
 }
 
 function resetOverlap(reason: string): void {
-  bothSince = null;
-  setProgress(0);
-  resetCause = reason;
+  clearOverlap();
+  if (!purgeComplete) {
+    setProgress(0);
+    resetCause = reason;
+  }
   updateSurface();
+}
+
+function startOverlap(ctx: ChapterCtx): void {
+  const hold = {
+    startedAt: performance.now(),
+    timer: window.setTimeout(() => {
+      if (
+        overlap !== hold ||
+        !isArmed() ||
+        ctx.store.get().flags[FLAGS.drivePurged] === true
+      )
+        return;
+      overlap = null;
+      ctx.store.update((state) => {
+        state.flags[FLAGS.drivePurged] = true;
+      });
+      purgeComplete = true;
+      armedUntil = 0;
+      armGeneration += 1;
+      if (disarmTimer !== null) window.clearTimeout(disarmTimer);
+      disarmTimer = null;
+      setProgress(1);
+      ctx.audio.chime();
+      ctx.recorder.addHuman("Two-control hold reached 100% — drive purged.");
+      if (handoffStatus)
+        handoffStatus.textContent = "PURGE COMPLETE — Chapter 6 unlocked.";
+      resetCause = "Success: uninterrupted two-control hold complete.";
+      updateSurface();
+      ctx.speaker.say(
+        "Purge complete. Textbook two-man rule, crew. The drive is clean.",
+        "calm",
+      );
+      ctx.complete();
+    }, T.holdMs),
+  };
+  overlap = hold;
+  resetCause = "Both controls held — keep holding continuously.";
+  ctx.recorder.addHuman("VENT A and VENT B overlap started.");
 }
 
 function setInput(
@@ -108,36 +163,62 @@ function setInput(
   reason: string,
 ): void {
   const sources = sourcesFor(side);
+  if (sources.has(source) === held) return;
   const wasHeld = sources.size > 0;
   if (held) sources.add(source);
   else sources.delete(source);
   const nowHeld = sources.size > 0;
-  if (side === "left") leftState = nowHeld ? "HELD" : held ? leftState : "RELEASED";
-  else rightState = nowHeld ? "HELD" : held ? rightState : "RELEASED";
+  if (wasHeld === nowHeld) return;
 
-  if (wasHeld !== nowHeld) {
-    const name = side === "left" ? "VENT A" : "VENT B";
-    ctx.recorder.addHuman(`${name} ${nowHeld ? "held" : "released"} (${reason}).`);
+  const state = nowHeld ? "HELD" : "RELEASED";
+  if (side === "left") leftState = state;
+  else rightState = state;
+  const name = side === "left" ? "VENT A" : "VENT B";
+  const change = `${name} ${nowHeld ? "held" : "released"} (${reason}).`;
+  ctx.recorder.addHuman(change);
+  if (!nowHeld && !purgeComplete) {
+    resetOverlap(
+      isArmed() ? `${change} Hold both vents again from 0%.` : change,
+    );
+    return;
   }
-  if (!nowHeld && !purgeComplete) resetOverlap(reason);
-  else updateSurface();
+  if (!overlap && isArmed() && leftSources.size && rightSources.size)
+    startOverlap(ctx);
+  updateSurface();
+}
+
+function releaseCapture(side: VentSide): void {
+  const id = pointerIds[side];
+  if (id === null) return;
+  pointerIds[side] = null;
+  const control = side === "left" ? leftControl : rightControl;
+  if (control?.hasPointerCapture(id)) control.releasePointerCapture(id);
 }
 
 function clearHeldInputs(ctx: ChapterCtx, reason: string): void {
   const leftWasHeld = leftSources.size > 0;
   const rightWasHeld = rightSources.size > 0;
+  releaseCapture("left");
+  releaseCapture("right");
   leftSources.clear();
   rightSources.clear();
-  if (leftWasHeld) ctx.recorder.addHuman(`VENT A released (${reason}).`);
-  if (rightWasHeld) ctx.recorder.addHuman(`VENT B released (${reason}).`);
-  leftState = leftWasHeld ? "RELEASED" : "READY";
-  rightState = rightWasHeld ? "RELEASED" : "READY";
+  if (leftWasHeld) {
+    leftState = "RELEASED";
+    ctx.recorder.addHuman(`VENT A released (${reason}).`);
+  }
+  if (rightWasHeld) {
+    rightState = "RELEASED";
+    ctx.recorder.addHuman(`VENT B released (${reason}).`);
+  }
   resetOverlap(reason);
 }
 
 function resetChapterState(): void {
   for (const dispose of cleanup) dispose();
   cleanup = [];
+  releaseCapture("left");
+  releaseCapture("right");
+  clearOverlap();
   if (watch !== null) window.clearInterval(watch);
   if (disarmTimer !== null) window.clearTimeout(disarmTimer);
   armGeneration += 1;
@@ -145,11 +226,10 @@ function resetChapterState(): void {
   armedUntil = 0;
   crewReady = false;
   purgeComplete = false;
-  bothSince = null;
   watch = null;
   disarmTimer = null;
-  leftSources = new Set();
-  rightSources = new Set();
+  leftSources.clear();
+  rightSources.clear();
   leftState = "READY";
   rightState = "READY";
   resetCause = "Waiting for crew-ready acknowledgement.";
@@ -209,7 +289,8 @@ export const ch5: Chapter = {
             return {
               ok: false,
               code: "CREW_NOT_READY",
-              detail: "The crew has not acknowledged that both controls are ready.",
+              detail:
+                "The crew has not acknowledged that both controls are ready.",
               hint: "Ask the crew to press CREW READY, then poll read_gauge and arm inside the safe band.",
               human_action:
                 "Ask the crew to press the visible CREW READY control before HALCYON arms the purge.",
@@ -225,7 +306,7 @@ export const ch5: Chapter = {
             return {
               ok: false,
               code: "PRESSURE_OUT_OF_BAND",
-              detail: `Pressure is ${value.toFixed(1)}; the safe band is ${SAFE_BAND[0]}–${SAFE_BAND[1]}.`,
+              detail: "Drive pressure is outside the safe band.",
               hint: "Poll read_gauge and call arm_purge the moment the pressure enters the band. The crew-ready acknowledgement remains active.",
               human_action:
                 "Ask the ready crew to keep both physical vent controls clear until HALCYON arms the purge.",
@@ -240,7 +321,7 @@ export const ch5: Chapter = {
             ctx,
             "Purge armed: release any pre-held input, then start a fresh two-control hold.",
           );
-          armedUntil = Date.now() + T.armWindowMs;
+          armedUntil = performance.now() + T.armWindowMs;
           const generation = ++armGeneration;
           ctx.audio.alarm();
           ctx.speaker.say(
@@ -257,8 +338,15 @@ export const ch5: Chapter = {
           disarmTimer = window.setTimeout(() => {
             if (generation !== armGeneration) return;
             armedUntil = 0;
+            disarmTimer = null;
             if (ctx.store.get().flags[FLAGS.drivePurged] === true) return;
-            clearHeldInputs(ctx, "Arm window expired before a continuous two-control hold completed.");
+            clearHeldInputs(
+              ctx,
+              "Arm window expired before a continuous two-control hold completed.",
+            );
+            if (handoffStatus)
+              handoffStatus.textContent =
+                "Arm window expired. HALCYON can arm again.";
             ctx.speaker.say(
               "Arm window expired. Release both controls; HALCYON can time another attempt.",
               "dry",
@@ -288,16 +376,16 @@ export const ch5: Chapter = {
     resetChapterState();
     startedAt = Date.now();
 
-    leftStatus = el(
-      "span",
-      { class: "vent-state", "data-testid": "vent-left-state", "aria-live": "polite" },
-      "READY",
-    );
-    rightStatus = el(
-      "span",
-      { class: "vent-state", "data-testid": "vent-right-state", "aria-live": "polite" },
-      "READY",
-    );
+    leftStatus = el("span", {
+      class: "vent-state",
+      "data-testid": "vent-left-state",
+      "aria-live": "polite",
+    });
+    rightStatus = el("span", {
+      class: "vent-state",
+      "data-testid": "vent-right-state",
+      "aria-live": "polite",
+    });
     leftControl = el(
       "button",
       {
@@ -339,22 +427,34 @@ export const ch5: Chapter = {
     );
     handoffStatus = el(
       "p",
-      { class: "ch5-handoff-status", "data-testid": "ch5-handoff-status", "aria-live": "polite" },
+      {
+        class: "ch5-handoff-status",
+        "data-testid": "ch5-handoff-status",
+        "aria-live": "polite",
+      },
       "Step 1: confirm CREW READY. Step 2: HALCYON arms. Step 3: hold two controls to 100%.",
     );
     crewReadyStatus = el(
       "p",
-      { class: "crew-action-status", "data-testid": "ch5-crew-ready-status", "aria-live": "polite" },
+      {
+        class: "crew-action-status",
+        "data-testid": "ch5-crew-ready-status",
+        "aria-live": "polite",
+      },
       "NOT READY — HALCYON cannot arm yet.",
     );
     armCountdown = el(
       "p",
-      { class: "arm-countdown", "data-testid": "ch5-arm-countdown", "aria-live": "polite" },
+      { class: "arm-countdown", "data-testid": "ch5-arm-countdown" },
       "Not armed — acknowledge crew ready first.",
     );
     resetStatus = el(
       "p",
-      { class: "hold-reset-status", "data-testid": "ch5-reset-status", "aria-live": "assertive" },
+      {
+        class: "hold-reset-status",
+        "data-testid": "ch5-reset-status",
+        "aria-live": "assertive",
+      },
       resetCause,
     );
     const readyButton = el(
@@ -374,36 +474,37 @@ export const ch5: Chapter = {
         "calm",
       );
       updateSurface();
+      leftControl?.focus();
     });
 
-    let leftPointerId: number | null = null;
-    let rightPointerId: number | null = null;
-    const bindPointer = (
-      side: VentSide,
-      control: HTMLButtonElement,
-    ): void => {
+    const bindPointer = (side: VentSide, control: HTMLButtonElement): void => {
       const down = (event: PointerEvent): void => {
-        if (side === "left") {
-          if (leftPointerId !== null) return;
-          leftPointerId = event.pointerId;
-        } else {
-          if (rightPointerId !== null) return;
-          rightPointerId = event.pointerId;
-        }
-        control.setPointerCapture?.(event.pointerId);
+        if (event.button !== 0 || pointerIds[side] !== null) return;
+        control.setPointerCapture(event.pointerId);
+        pointerIds[side] = event.pointerId;
         setInput(ctx, side, "pointer", true, "pointer down");
       };
       const release = (event: PointerEvent): void => {
-        const expected = side === "left" ? leftPointerId : rightPointerId;
-        if (event.pointerId !== expected) return;
-        if (side === "left") leftPointerId = null;
-        else rightPointerId = null;
-        setInput(ctx, side, "pointer", false, event.type);
+        if (event.pointerId !== pointerIds[side]) return;
+        releaseCapture(side);
+        setInput(
+          ctx,
+          side,
+          "pointer",
+          false,
+          POINTER_RELEASE_REASONS[event.type] ?? "pointer released",
+        );
       };
-      const blurControl = (): void => {
-        if (side === "left") leftPointerId = null;
-        else rightPointerId = null;
-        setInput(ctx, side, "pointer", false, `${side} control lost focus`);
+      const blurControl = (event: FocusEvent): void => {
+        // Moving between vents is part of the chord when the crew uses two fingers or Space first.
+        if (
+          event.relatedTarget === leftControl ||
+          event.relatedTarget === rightControl
+        )
+          return;
+        releaseCapture(side);
+        setInput(ctx, side, "pointer", false, "vent lost focus");
+        setInput(ctx, side, "keyboard", false, "vent lost focus");
       };
       control.addEventListener("pointerdown", down);
       control.addEventListener("pointerup", release);
@@ -424,25 +525,50 @@ export const ch5: Chapter = {
     bindPointer("right", rightControl);
 
     const keyDown = (event: KeyboardEvent): void => {
-      const side = event.code === "KeyA" ? "left" : event.code === "Space" ? "right" : null;
+      const side =
+        event.code === "KeyA"
+          ? "left"
+          : event.code === "Space"
+            ? "right"
+            : null;
       if (!side) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target !== leftControl &&
+        target !== rightControl &&
+        target?.closest?.(
+          "button:enabled, input, select, textarea, [contenteditable]",
+        )
+      )
+        return;
       event.preventDefault();
-      if (!event.repeat) setInput(ctx, side, "keyboard", true, `${event.code} down`);
+      if (!event.repeat)
+        setInput(ctx, side, "keyboard", true, `${event.code} down`);
     };
     const keyUp = (event: KeyboardEvent): void => {
-      const side = event.code === "KeyA" ? "left" : event.code === "Space" ? "right" : null;
-      if (!side) return;
+      const side =
+        event.code === "KeyA"
+          ? "left"
+          : event.code === "Space"
+            ? "right"
+            : null;
+      if (!side || !sourcesFor(side).has("keyboard")) return;
       event.preventDefault();
       setInput(ctx, side, "keyboard", false, `${event.code} up`);
     };
     const blur = (): void => {
-      leftPointerId = null;
-      rightPointerId = null;
-      clearHeldInputs(ctx, "Window lost focus; hold reset to prevent a stuck input.");
+      if (leftSources.size || rightSources.size)
+        clearHeldInputs(
+          ctx,
+          "Window lost focus. Hold reset to prevent a stuck input.",
+        );
     };
     const visibilityChange = (): void => {
-      if (!document.hidden) return;
-      blur();
+      if (document.hidden && (leftSources.size || rightSources.size))
+        clearHeldInputs(
+          ctx,
+          "Page became hidden. Hold reset to prevent a stuck input.",
+        );
     };
     window.addEventListener("keydown", keyDown);
     window.addEventListener("keyup", keyUp);
@@ -457,42 +583,10 @@ export const ch5: Chapter = {
 
     watch = window.setInterval(() => {
       updateSurface();
-      const bothHeld =
-        leftSources.size > 0 && rightSources.size > 0 && isArmed();
-      if (!bothHeld) {
-        if (bothSince !== null)
-          resetOverlap("Continuous overlap broke; hold both controls again from 0%.");
-        return;
-      }
-
-      if (bothSince === null) {
-        bothSince = Date.now();
-        resetCause = "Both controls held — keep holding continuously.";
-        ctx.recorder.addHuman("VENT A and VENT B overlap started.");
-      }
-      const progress = Math.min(1, (Date.now() - bothSince) / T.holdMs);
-      setProgress(progress);
-      if (progress < 1 || ctx.store.get().flags[FLAGS.drivePurged] === true)
-        return;
-
-      ctx.store.update((state) => {
-        state.flags[FLAGS.drivePurged] = true;
-      });
-      purgeComplete = true;
-      armedUntil = 0;
-      armGeneration += 1;
-      if (disarmTimer !== null) window.clearTimeout(disarmTimer);
-      disarmTimer = null;
-      ctx.audio.chime();
-      ctx.recorder.addHuman("Two-control hold reached 100% — drive purged.");
-      if (handoffStatus) handoffStatus.textContent = "PURGE COMPLETE — Chapter 6 unlocked.";
-      resetCause = "Success: uninterrupted two-control hold complete.";
-      updateSurface();
-      ctx.speaker.say(
-        "Purge complete. Textbook two-man rule, crew. The drive is clean.",
-        "calm",
-      );
-      ctx.complete();
+      if (overlap)
+        setProgress(
+          Math.min(0.99, (performance.now() - overlap.startedAt) / T.holdMs),
+        );
     }, 50);
 
     ctx.stage.append(
@@ -503,7 +597,7 @@ export const ch5: Chapter = {
         el(
           "p",
           {},
-          "Confirm ready before HALCYON arms. Then hold two controls together for two seconds: mouse + Space, both touch vents, or keyboard A + Space.",
+          "After HALCYON arms, hold both vents for two seconds. Use VENT A + Space, both touch vents, or A + Space.",
         ),
         readyButton,
         crewReadyStatus!,

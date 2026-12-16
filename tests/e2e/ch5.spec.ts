@@ -176,7 +176,8 @@ test("arm purge returns crew handoff fields inside and outside the pressure band
   expect(notReady.outcome).toMatchObject({
     ok: false,
     code: "CREW_NOT_READY",
-    state_consequence: "The purge remains unarmed and drive.purged remains false.",
+    state_consequence:
+      "The purge remains unarmed and drive.purged remains false.",
   });
   await expect(page.getByTestId("ch5-crew-ready-status")).toContainText(
     "NOT READY",
@@ -297,23 +298,57 @@ test("one handle alone never purges; both handles inside the armed window do", a
   }
 });
 
-test("normal timing Chrome completes three fresh runs in both input orders", async ({
+test("normal_timing_chrome_completes_pointer_first_and_space_first", async ({
   page,
 }) => {
   test.setTimeout(55_000);
-  for (const order of ["pointer-first", "space-first", "pointer-first"] as const) {
+  for (const order of [
+    "pointer-first",
+    "space-first",
+    "pointer-first",
+  ] as const) {
     await page.goto("/?sim=1&ch=5");
+    if (order === "space-first")
+      await page.getByTestId("recorder-toggle").click();
     expect((await armWhenSafe(page)).outcome.ok).toBe(true);
-    const left = await page.getByTestId("vent-left").boundingBox();
-    await page.mouse.move(left!.x + left!.width / 2, left!.y + left!.height / 2);
-    if (order === "space-first") {
-      await page.keyboard.down("Space");
-      await page.mouse.down();
-    } else {
-      await page.mouse.down();
-      await page.keyboard.down("Space");
-    }
+    const leftControl = page.getByTestId("vent-left");
+    const rightControl = page.getByTestId("vent-right");
+    if (order === "space-first") await rightControl.focus();
+    await leftControl.scrollIntoViewIfNeeded();
+    const left = await leftControl.boundingBox();
+    expect(
+      left,
+      "VENT A must be a physical target at normal timing",
+    ).not.toBeNull();
+    await page.mouse.move(
+      left!.x + left!.width / 2,
+      left!.y + left!.height / 2,
+    );
     try {
+      if (order === "space-first") {
+        await expect(rightControl).toBeFocused();
+        await page.keyboard.down("Space");
+        await expect(page.getByTestId("vent-right-state")).toHaveText("HELD");
+        await expect(page.getByTestId("vent-left-state")).toHaveText("READY");
+        await page.mouse.down();
+      } else {
+        await page.mouse.down();
+        await expect(page.getByTestId("vent-left-state")).toHaveText("HELD");
+        await expect(page.getByTestId("vent-right-state")).toHaveText("READY");
+        await page.keyboard.down("Space");
+      }
+      const ring = await page.getByTestId("hold-ring").boundingBox();
+      expect(
+        ring,
+        "the hold readout sits outside the vent hit targets",
+      ).not.toBeNull();
+      await page.mouse.move(
+        ring!.x + ring!.width / 2,
+        ring!.y + ring!.height / 2,
+      );
+      await expect(leftControl).toBeFocused();
+      await expect(leftControl).toHaveAttribute("aria-pressed", "true");
+      await expect(rightControl).toHaveAttribute("aria-pressed", "true");
       await expect
         .poll(
           () =>
@@ -336,6 +371,134 @@ test("normal timing Chrome completes three fresh runs in both input orders", asy
   }
 });
 
+test("renders_independent_vent_status_and_readable_progress", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 375, height: 900 });
+  const response = await page.request.get("/ui-review.json");
+  expect(response.ok()).toBe(true);
+  const manifest = (await response.json()) as {
+    scenarios: Array<{
+      variant?: string;
+      setup?: { local_storage?: Record<string, string> };
+    }>;
+  };
+  const savedCampaign = manifest.scenarios.find(
+    ({ variant }) => variant === "chapter-five-two-man",
+  )?.setup?.local_storage;
+  expect(
+    savedCampaign?.["halcyon.save.v1"],
+    "the baseline needs a real Chapter 5 save",
+  ).toBeDefined();
+  await page.addInitScript((entries) => {
+    for (const [key, value] of entries) localStorage.setItem(key, value);
+  }, Object.entries(savedCampaign!));
+  await page.goto("/");
+
+  const left = page.getByTestId("vent-left");
+  const right = page.getByTestId("vent-right");
+  const leftStatus = page.getByTestId("vent-left-state");
+  const rightStatus = page.getByTestId("vent-right-state");
+  const ring = page.getByTestId("hold-ring");
+  await expect(page.getByTestId("ch5-handoff-status")).toBeVisible();
+  await expect(ring).toBeVisible();
+  await expect(ring).toHaveRole("progressbar");
+  await expect(ring).toHaveAccessibleName("Two-control purge hold progress");
+  await expect(ring).toHaveText("0%");
+  await expect(page.getByTestId("gate")).toBeVisible();
+  await page.getByTestId("gate-start").click();
+  await expect(page.getByTestId("gate")).not.toBeVisible();
+  await page.getByTestId("goto-ch5").click();
+  await expect(left).toBeVisible();
+  await expect(right).toBeVisible();
+  await expect(leftStatus).toHaveText("READY");
+  await expect(rightStatus).toHaveText("READY");
+  await expect(leftStatus).toHaveAttribute("aria-live", "polite");
+  await expect(rightStatus).toHaveAttribute("aria-live", "polite");
+
+  const ready = page.getByTestId("ch5-crew-ready");
+  const testConsole = page.getByTestId("test-console-toggle");
+  await testConsole.focus();
+  await page.keyboard.press("Tab");
+  await expect(ready).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(ready).toBeDisabled();
+  await expect(left).toBeFocused();
+  await expect(page.getByTestId("ch5-crew-ready-status")).toContainText(
+    "CREW READY",
+  );
+  await expect
+    .poll(() => gauge(page).then(({ crew_ready }) => crew_ready))
+    .toBe(true);
+  expect((await armWhenSafe(page)).outcome.ok).toBe(true);
+
+  await left.scrollIntoViewIfNeeded();
+  await expect(right).toBeInViewport({ ratio: 1 });
+  await expect(ring).toBeInViewport({ ratio: 1 });
+  const leftBox = (await left.boundingBox())!;
+  const rightBox = (await right.boundingBox())!;
+  expect(leftBox.width).toBeGreaterThanOrEqual(44);
+  expect(leftBox.height).toBeGreaterThanOrEqual(44);
+  expect(rightBox.width).toBeGreaterThanOrEqual(44);
+  expect(rightBox.height).toBeGreaterThanOrEqual(44);
+  expect(
+    rightBox.y,
+    "both controls should be reachable together at 375px",
+  ).toBe(leftBox.y);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
+    375,
+  );
+  await page.mouse.move(
+    leftBox.x + leftBox.width / 2,
+    leftBox.y + leftBox.height / 2,
+  );
+  try {
+    await page.mouse.down();
+    await expect(leftStatus).toHaveText("HELD");
+    await expect(rightStatus).toHaveText("READY");
+    await expect(ring).toHaveText("0%");
+    await page.keyboard.down("Space");
+    await expect(rightStatus).toHaveText("HELD");
+    await expect(ring).toHaveText(/^[1-9]\d?%$/);
+    const indicator = await ring.evaluate((node) => ({
+      value: Number(node.getAttribute("aria-valuenow")),
+      visible: node.textContent,
+      fill: Number(node.style.getPropertyValue("--hold-progress")),
+    }));
+    expect(indicator.visible).toBe(`${indicator.value}%`);
+    expect(indicator.fill).toBe(indicator.value / 100);
+    await page.keyboard.up("Space");
+    await expect(leftStatus).toHaveText("HELD");
+    await expect(rightStatus).toHaveText("RELEASED");
+    await expect(ring).toHaveText("0%");
+    await expect(page.getByTestId("ch5-reset-status")).toContainText(
+      "Space up",
+    );
+    await expect(left).toBeFocused();
+  } finally {
+    await page.keyboard.up("Space");
+    await page.mouse.up();
+  }
+  await expect(leftStatus).toHaveText("RELEASED");
+  expect((await gauge(page)).purged).toBe(false);
+
+  await testConsole.click();
+  await page.getByTestId("sim-tool-select").selectOption("read_gauge");
+  const args = page.getByTestId("sim-args");
+  await args.fill("");
+  await page.keyboard.press("a");
+  await page.keyboard.press("Space");
+  await expect(args).toHaveValue("a ");
+  await expect(leftStatus).toHaveText("RELEASED");
+  await expect(rightStatus).toHaveText("RELEASED");
+  await args.fill("{}");
+  await page.getByTestId("sim-invoke").click();
+  const outcome = page.getByTestId("sim-result");
+  await expect(outcome).toContainText('"crew_ready": true');
+  await expect(outcome).not.toContainText('"pressure"');
+  await expect(outcome).not.toContainText('"safe_band"');
+});
+
 test("two-control touch and keyboard alternatives preserve containment", async ({
   page,
 }) => {
@@ -343,16 +506,16 @@ test("two-control touch and keyboard alternatives preserve containment", async (
   await page.keyboard.down("a");
   await page.waitForTimeout(800);
   expect(
-    await page.evaluate(() => window.halcyonSim.getState().flags["drive.purged"]),
+    await page.evaluate(
+      () => window.halcyonSim.getState().flags["drive.purged"],
+    ),
     "keyboard A alone must not purge",
   ).toBe(false);
   await page.keyboard.down("Space");
   try {
     await expect
       .poll(() =>
-        page.evaluate(
-          () => window.halcyonSim.getState().flags["drive.purged"],
-        ),
+        page.evaluate(() => window.halcyonSim.getState().flags["drive.purged"]),
       )
       .toBe(true);
   } finally {
@@ -369,7 +532,11 @@ test("two-control touch and keyboard alternatives preserve containment", async (
     type: "touchStart",
     touchPoints: [
       { x: left!.x + left!.width / 2, y: left!.y + left!.height / 2, id: 1 },
-      { x: right!.x + right!.width / 2, y: right!.y + right!.height / 2, id: 2 },
+      {
+        x: right!.x + right!.width / 2,
+        y: right!.y + right!.height / 2,
+        id: 2,
+      },
     ],
   });
   try {
@@ -377,9 +544,7 @@ test("two-control touch and keyboard alternatives preserve containment", async (
     await expect(page.getByTestId("vent-right-state")).toHaveText("HELD");
     await expect
       .poll(() =>
-        page.evaluate(
-          () => window.halcyonSim.getState().flags["drive.purged"],
-        ),
+        page.evaluate(() => window.halcyonSim.getState().flags["drive.purged"]),
       )
       .toBe(true);
   } finally {
@@ -391,7 +556,9 @@ test("two-control touch and keyboard alternatives preserve containment", async (
   }
 });
 
-test("input loss resets readable progress with a named cause", async ({ page }) => {
+test("input loss resets readable progress with a named cause", async ({
+  page,
+}) => {
   expect((await armWhenSafe(page)).outcome.ok).toBe(true);
   const left = page.getByTestId("vent-left");
   const box = await left.boundingBox();
@@ -413,9 +580,7 @@ test("input loss resets readable progress with a named cause", async ({ page }) 
     "aria-valuenow",
     "0",
   );
-  await expect(page.getByTestId("ch5-reset-status")).toContainText(
-    "Space up",
-  );
+  await expect(page.getByTestId("ch5-reset-status")).toContainText("Space up");
 
   await page.keyboard.down("Space");
   await page.evaluate(() => window.dispatchEvent(new Event("blur")));
@@ -444,9 +609,7 @@ test("recorder reports Chapter Five handoff, inputs, reset, and completion", asy
   try {
     await expect
       .poll(() =>
-        page.evaluate(
-          () => window.halcyonSim.getState().flags["drive.purged"],
-        ),
+        page.evaluate(() => window.halcyonSim.getState().flags["drive.purged"]),
       )
       .toBe(true);
   } finally {
@@ -558,6 +721,9 @@ test("the armed window expires and read_gauge reports armed false", async ({
       timeout: 6_000,
     })
     .toBe(false);
+  await expect(page.getByTestId("ch5-handoff-status")).toHaveText(
+    "Arm window expired. HALCYON can arm again.",
+  );
   expect(
     await page.evaluate(
       () => window.halcyonSim.getState().flags["drive.purged"],
