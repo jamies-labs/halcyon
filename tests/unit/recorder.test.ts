@@ -527,6 +527,8 @@ describe("Recorder outcomes", () => {
               flagged: true,
               agent_only: { jump_vector: "SECRET_VECTOR" },
               jump_vector: { x: 0.42, y: -1.07, z: 3.14 },
+              pressure: 71.23,
+              safe_band: [30, 55],
             },
             state_consequence: "Awaiting crew acknowledgement on the deck map.",
           }) as unknown as InvokeRecord["outcome"],
@@ -558,6 +560,11 @@ describe("Recorder outcomes", () => {
       textOf(result!),
       "tool-only jump vectors must never enter the console",
     ).not.toContain("0.42");
+    expect(
+      textOf(result!),
+      "the console must never show a live drive pressure",
+    ).not.toContain("71.23");
+    expect(textOf(result!)).not.toContain('"safe_band"');
   });
 
   it("renders complete DOM-safe success and failure outcomes", () => {

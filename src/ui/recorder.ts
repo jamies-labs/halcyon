@@ -1,7 +1,11 @@
 import type { InvokeRecord, ToolDef, ToolOutcome } from "../webmcp/types";
 import type { ToolRegistry } from "../webmcp/registry";
 import { el } from "./dom";
-import { failureSignature, outcomeSummary } from "./outcome";
+import {
+  failureSignature,
+  isCrewVisibleField,
+  outcomeSummary,
+} from "./outcome";
 
 export interface TimelineEntry {
   t: number;
@@ -85,7 +89,6 @@ export class Recorder {
 }
 
 type Schema = Record<string, unknown>;
-const AGENT_ONLY_RESULT_FIELDS = new Set(["agent_only", "jump_vector"]);
 
 function exampleValue(schema: Schema): unknown {
   if (Array.isArray(schema.enum) && schema.enum.length > 0) {
@@ -135,7 +138,7 @@ function recorderSafeData(value: unknown): unknown {
   if (value === null || typeof value !== "object") return value;
   return Object.fromEntries(
     Object.entries(value as Record<string, unknown>)
-      .filter(([key]) => !AGENT_ONLY_RESULT_FIELDS.has(key))
+      .filter(([key]) => isCrewVisibleField(key))
       .map(([key, child]) => [key, recorderSafeData(child)]),
   );
 }

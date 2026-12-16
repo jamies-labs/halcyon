@@ -256,6 +256,13 @@ dd {
   color: var(--color-canvas);
 }
 
+.crew-ready:disabled {
+  background: var(--color-surface);
+  border-color: var(--color-muted);
+  color: var(--color-muted);
+  cursor: default;
+}
+
 .chapter-select button:active,
 .recorder-toggle:active,
 .recorder-close:active,
@@ -604,24 +611,30 @@ dd {
 .vent-row {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-2);
+  width: fit-content;
+  max-width: 100%;
+  gap: var(--space-1);
   align-items: center;
   margin-top: var(--space-2);
 }
 
 .vent-handle {
   display: grid;
+  flex: 1 0 var(--size-hit-target);
+  align-self: stretch;
+  grid-template-rows: auto 1fr auto;
   gap: calc(var(--space-1) / 2);
   justify-items: center;
   min-width: var(--size-hit-target);
   min-height: var(--size-hit-target);
-  padding: var(--space-2);
-  border: var(--border-width) solid var(--color-border);
+  padding: var(--space-1);
+  border: var(--border-width) solid var(--color-muted);
   border-radius: var(--radius-control);
   background: var(--color-surface);
   color: var(--color-text);
   cursor: pointer;
   font: inherit;
+  overflow-wrap: anywhere;
   user-select: none;
   touch-action: none;
   transition:
@@ -648,7 +661,7 @@ dd {
   color: var(--color-focus);
 }
 
-.vent-held {
+.vent-handle.vent-held {
   border-color: var(--color-accent-strong);
   background: var(--color-accent);
   color: var(--color-canvas);
@@ -676,10 +689,11 @@ dd {
 
 .hold-ring {
   display: grid;
+  flex: none;
   place-items: center;
   width: calc(var(--size-hit-target) + var(--space-2));
   height: calc(var(--size-hit-target) + var(--space-2));
-  border: var(--border-width) solid var(--color-border);
+  border: var(--border-width) solid var(--color-muted);
   border-radius: 50%;
   background: conic-gradient(
     var(--color-accent-strong) calc(var(--hold-progress, 0) * 1turn),
@@ -688,10 +702,14 @@ dd {
 }
 
 .hold-ring-text {
+  padding: calc(var(--space-1) / 2) var(--space-1);
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
   color: var(--color-text);
   font-family: var(--font-utility);
   font-size: var(--font-size-caption);
   font-weight: 700;
+  font-variant-numeric: tabular-nums;
 }
 
 .burn-bar {
