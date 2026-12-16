@@ -5,6 +5,11 @@ const readmes = import.meta.glob<string>("/README.md", {
   import: "default",
   query: "?raw",
 });
+const playGuide = readmes["/README.md"]
+  ?.split(/^## Play it$/m)[1]
+  ?.split(/^## /m)[0];
+const [normalPlay = "", training = ""] =
+  playGuide?.split(/^### Optional simulator training$/m) ?? [];
 
 it("documents the explicit ephemeral simulator training mode", () => {
   const readme = readmes["/README.md"];
@@ -18,18 +23,23 @@ it("documents the explicit ephemeral simulator training mode", () => {
   );
 });
 
-it("documents the optional view-only flight recorder", () => {
-  const readme = readmes["/README.md"];
-  expect(readme).toContain("Flight recorder — mission history (optional)");
-  expect(readme).toContain("view-only recap");
-  expect(readme).toContain("not required to complete normal crew play");
+it("documents-optional-view-only-flight-recorder", () => {
+  expect(normalPlay, "the normal-play guide").toContain(
+    "Flight recorder — mission history (optional)",
+  );
+  expect(normalPlay).toContain("view-only recap");
+  expect(normalPlay).toContain("not required to complete normal crew play");
+  expect(normalPlay).not.toContain(
+    "Test console (optional — not part of normal play)",
+  );
 });
 
-it("documents the separately optional test console", () => {
-  const readme = readmes["/README.md"];
-  expect(readme).toContain("Test console (optional — not part of normal play)");
-  expect(readme).toContain("`?sim=1&ch=N`");
-  expect(readme).toContain(
+it("documents-explicit-optional-test-console", () => {
+  expect(training, "the optional simulator training guide").toContain(
+    "Test console (optional — not part of normal play)",
+  );
+  expect(training).toContain("`?sim=1&ch=N`");
+  expect(training).toContain(
     "simulator sessions do not alter saved campaign progress",
   );
 });

@@ -80,7 +80,7 @@
         "settled_selector": "[data-testid=sim-tool-details]"
       },
       "covers": {
-        "requirementKeys": ["AC0", "AC1", "AC2", "AC3", "AC4"],
+        "requirementKeys": ["AC0", "AC1", "AC2"],
         "changedPaths": ["src/ui/recorder.ts", "src/styles.css"],
         "triggerOnlyPaths": []
       }
