@@ -110,7 +110,10 @@ async function settleSimulatorResult(): Promise<void> {
 
 function openTestConsole(root: FakeElement): void {
   const toggle = root.querySelector("[data-testid=test-console-toggle]");
-  expect(toggle, "the optional test console needs an explicit control").not.toBeNull();
+  expect(
+    toggle,
+    "the optional test console needs an explicit control",
+  ).not.toBeNull();
   toggle?.dispatch("click");
 }
 
@@ -170,7 +173,9 @@ describe("Recorder outcomes", () => {
 
     const recorderToggle = root.querySelector("[data-testid=recorder-toggle]");
     const recorderPanel = root.querySelector("[data-testid=recorder-panel]");
-    const consoleToggle = root.querySelector("[data-testid=test-console-toggle]");
+    const consoleToggle = root.querySelector(
+      "[data-testid=test-console-toggle]",
+    );
     expect(textOf(recorderToggle!)).toBe(
       "Flight recorder — mission history (optional)",
     );
@@ -183,8 +188,16 @@ describe("Recorder outcomes", () => {
 
     recorderToggle?.dispatch("click");
     expect(recorderPanel?.hidden).toBe(false);
-    expect(recorderPanel?.querySelector("[data-testid=recorder-log]")).not.toBeNull();
-    expect(recorderPanel?.querySelector("[data-testid=sim-tool-select]")).toBeNull();
+    const log = recorderPanel?.querySelector("[data-testid=recorder-log]");
+    expect(log).not.toBeNull();
+    expect(textOf(log!)).toBe("No mission events recorded yet.");
+    expect(
+      recorderPanel?.querySelector("[data-testid=sim-tool-select]"),
+    ).toBeNull();
+
+    recorder.addHuman("Master breaker thrown; mains window open.");
+    expect(textOf(log!)).toContain("Master breaker thrown; mains window open.");
+    expect(textOf(log!)).not.toContain("No mission events recorded yet.");
 
     consoleToggle?.dispatch("click");
     const select = root.querySelector("[data-testid=sim-tool-select]");
@@ -198,8 +211,64 @@ describe("Recorder outcomes", () => {
         execute: () => ({ ok: true, data: {} }),
       },
     ]);
-    expect(select?.children).toHaveLength(2);
+    expect(select?.children.map(textOf)).toEqual([
+      "get_ship_state",
+      "dynamic_tool",
+    ]);
     expect(recorderPanel?.hidden).toBe(false);
+  });
+
+  it("detaches controls on either close path and restores the console session", async () => {
+    const recorder = new Recorder();
+    const registry = new ToolRegistry(null, (entry) => recorder.record(entry));
+    registry.setTools([
+      {
+        name: "get_ship_state",
+        description: "Read state.",
+        inputSchema: { type: "object", properties: {} },
+        execute: () => ({ ok: true, data: { chapter: 1 } }),
+      },
+      {
+        name: "read_boot_briefing",
+        description: "Read the boot briefing.",
+        inputSchema: { type: "object", properties: {} },
+        execute: () => ({ ok: true, data: { briefing: "Mains are dark." } }),
+      },
+    ]);
+    const root = new FakeElement();
+    mountRecorderPanel(recorder, registry, root as unknown as HTMLElement);
+    openTestConsole(root);
+
+    const select = root.querySelector("[data-testid=sim-tool-select]")!;
+    select.value = "read_boot_briefing";
+    select.dispatch("change");
+    const args = root.querySelector("[data-testid=sim-args]")!;
+    args.value = "{ }";
+    root.querySelector("[data-testid=sim-invoke]")!.dispatch("click");
+    await settleSimulatorResult();
+    expect(textOf(root.querySelector("[data-testid=sim-result]")!)).toContain(
+      '"briefing": "Mains are dark."',
+    );
+
+    for (const close of ["test-console-close", "test-console-toggle"]) {
+      root.querySelector(`[data-testid=${close}]`)!.dispatch("click");
+      for (const control of ["sim-tool-select", "sim-args", "sim-invoke"]) {
+        expect(
+          root.querySelector(`[data-testid=${control}]`),
+          `${control} must leave the DOM when closed by ${close}`,
+        ).toBeNull();
+      }
+
+      openTestConsole(root);
+      expect(root.querySelector("[data-testid=sim-tool-select]")?.value).toBe(
+        "read_boot_briefing",
+      );
+      expect(root.querySelector("[data-testid=sim-args]")?.value).toBe("{ }");
+      expect(textOf(root.querySelector("[data-testid=sim-result]")!)).toContain(
+        '"briefing": "Mains are dark."',
+      );
+    }
+    expect(recorder.getTimeline()).toHaveLength(1);
   });
 
   it("renders live flag_section details with a schema-valid example", () => {

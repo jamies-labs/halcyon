@@ -254,7 +254,9 @@ test("comms tools are absent before lock and appear after dynamic registration",
   });
 });
 
-test("open recorder refreshes after antenna registration", async ({ page }) => {
+test("open test console refreshes after antenna registration with history visible", async ({
+  page,
+}) => {
   await page.getByTestId("recorder-toggle").click();
   await expect(page.getByTestId("recorder-close")).toBeVisible();
   await expect(page.getByTestId("sim-tool-select")).toHaveCount(0);
@@ -266,13 +268,21 @@ test("open recorder refreshes after antenna registration", async ({ page }) => {
   await expect(panel).toBeVisible();
   await expect(consolePanel).toBeVisible();
   await expect(details).toBeVisible();
-  await expect(select.locator("option[value=send_distress]")).toHaveCount(0);
+  const dynamicTools = ["send_distress", "tune_decoder", "decode_reply"];
+  for (const tool of dynamicTools) {
+    await expect(select.locator(`option[value=${tool}]`)).toHaveCount(0);
+  }
+  await select.selectOption("read_signal_meter");
 
   await alignDish(page);
 
-  for (const tool of ["send_distress", "tune_decoder", "decode_reply"]) {
+  for (const tool of dynamicTools) {
     await expect(select.locator(`option[value=${tool}]`)).toHaveCount(1);
   }
+  await expect(select).toHaveValue("read_signal_meter");
+  await expect(panel.getByTestId("recorder-log")).toContainText(
+    "Antenna locked — comms tools registered mid-page.",
+  );
   await select.selectOption("send_distress");
   await expect(details).toContainText(
     "HALCYON operates the distress transmitter only after the crew's physical antenna alignment locks comms",

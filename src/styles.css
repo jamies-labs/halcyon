@@ -1100,7 +1100,7 @@ body::after {
     .recorder-dock {
     grid-column: 2;
     grid-row: 2 / span 2;
-    align-self: stretch;
+    align-self: start;
     border: var(--border-width) solid var(--color-border);
     border-radius: var(--radius-surface);
   }

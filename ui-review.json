@@ -61,7 +61,7 @@
       "variant": "recorder-open",
       "viewports": [375, 1280],
       "theme": "light",
-      "ready_selector": "[data-testid=test-console-panel]",
+      "ready_selector": "[data-testid=recorder-toggle]",
       "setup": {
         "interactions": [
           {
@@ -80,7 +80,7 @@
         "settled_selector": "[data-testid=sim-tool-details]"
       },
       "covers": {
-        "requirementKeys": ["AC0", "AC1", "AC2", "AC3"],
+        "requirementKeys": ["AC0", "AC1", "AC2", "AC3", "AC4"],
         "changedPaths": ["src/ui/recorder.ts", "src/styles.css"],
         "triggerOnlyPaths": []
       }
@@ -107,10 +107,7 @@
       },
       "covers": {
         "requirementKeys": ["AC0", "AC1", "AC2", "AC3", "AC4"],
-        "changedPaths": [
-          "src/game/chapters/ch2_manifest.ts",
-          "src/styles.css"
-        ],
+        "changedPaths": ["src/game/chapters/ch2_manifest.ts", "src/styles.css"],
         "triggerOnlyPaths": []
       }
     },
@@ -166,10 +163,7 @@
       },
       "covers": {
         "requirementKeys": ["AC0", "AC1", "AC2", "AC3", "AC4"],
-        "changedPaths": [
-          "src/game/chapters/ch4_antenna.ts",
-          "src/styles.css"
-        ],
+        "changedPaths": ["src/game/chapters/ch4_antenna.ts", "src/styles.css"],
         "triggerOnlyPaths": []
       }
     },
@@ -195,10 +189,7 @@
       },
       "covers": {
         "requirementKeys": ["AC0", "AC1", "AC2", "AC3", "AC4"],
-        "changedPaths": [
-          "src/game/chapters/ch5_twoman.ts",
-          "src/styles.css"
-        ],
+        "changedPaths": ["src/game/chapters/ch5_twoman.ts", "src/styles.css"],
         "triggerOnlyPaths": []
       }
     },
@@ -268,7 +259,7 @@
       "variant": "recorder-live-tools",
       "viewports": [375, 768, 1280],
       "theme": "light",
-      "ready_selector": "[data-testid=sim-tool-details]",
+      "ready_selector": "[data-testid=recorder-toggle]",
       "setup": {
         "local_storage": {
           "halcyon.save.v1": "{\"chapter\":4,\"chapterDone\":{\"1\":true,\"2\":true,\"3\":true,\"4\":false,\"5\":false,\"6\":false}}"
@@ -306,7 +297,7 @@
       "variant": "recorder-failure-retry",
       "viewports": [375, 768, 1280],
       "theme": "light",
-      "ready_selector": "[data-testid=sim-result]",
+      "ready_selector": "[data-testid=recorder-toggle]",
       "setup": {
         "interactions": [
           {
