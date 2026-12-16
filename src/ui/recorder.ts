@@ -55,6 +55,12 @@ export class Recorder {
 
   private renderAll(): void {
     if (!this.logElement) return;
+    if (this.entries.length === 0) {
+      this.logElement.replaceChildren(
+        el("p", { class: "rec-line" }, "No mission events recorded yet."),
+      );
+      return;
+    }
     this.logElement.replaceChildren(
       ...this.entries.map((entry) => this.render(entry)),
     );
@@ -325,10 +331,7 @@ export function mountRecorderPanel(
     "Test console (optional — not part of normal play)",
   );
 
-  let refreshConsole: (() => void) | null = null;
-  const ensureConsoleMounted = (): void => {
-    if (refreshConsole) return;
-
+  const createConsoleContent = (): HTMLElement[] => {
     const select = el("select", {
       "data-testid": "sim-tool-select",
       "aria-label": "Test console tool",
@@ -357,7 +360,7 @@ export function mountRecorderPanel(
       "Invoke selected tool",
     );
 
-    refreshConsole = () => {
+    const refreshConsole = (): void => {
       const selectedName = select.value;
       const tools = registry.listTools();
       select.replaceChildren(
@@ -368,7 +371,7 @@ export function mountRecorderPanel(
       select.value = selected?.name ?? "";
       renderDetails(selected, details, args, selected?.name !== selectedName);
     };
-    registry.subscribe(() => refreshConsole?.());
+    registry.subscribe(refreshConsole);
     select.addEventListener("change", () => {
       renderDetails(
         registry.listTools().find((tool) => tool.name === select.value),
@@ -400,11 +403,11 @@ export function mountRecorderPanel(
         renderResult(record.outcome, result);
       });
     });
-    consoleBody.append(
+    refreshConsole();
+    return [
       el("div", { class: "sim-form" }, select, details, args, invokeButton),
       result,
-    );
-    refreshConsole();
+    ];
   };
 
   const setOpen = (
@@ -426,23 +429,33 @@ export function mountRecorderPanel(
     setOpen(recorderPanel, recorderToggle, false);
     recorderToggle.focus();
   });
-  consoleToggle.addEventListener("click", () => {
-    const open = consolePanel.hidden;
-    if (open) ensureConsoleMounted();
+  let consoleContent: HTMLElement[] | undefined;
+  const setConsoleOpen = (open: boolean): void => {
+    if (open) {
+      consoleContent ??= createConsoleContent();
+      consoleBody.replaceChildren(...consoleContent);
+    } else {
+      consoleBody.replaceChildren();
+    }
     setOpen(consolePanel, consoleToggle, open);
     if (!open) consoleToggle.focus();
-  });
-  consoleClose.addEventListener("click", () => {
-    setOpen(consolePanel, consoleToggle, false);
-    consoleToggle.focus();
-  });
+  };
+  consoleToggle.addEventListener("click", () =>
+    setConsoleOpen(consolePanel.hidden),
+  );
+  consoleClose.addEventListener("click", () => setConsoleOpen(false));
   const dock = el(
     "section",
     {
       class: "recorder-dock",
       "aria-label": "Optional mission history and test console",
     },
-    el("div", { class: "optional-surface-controls" }, recorderToggle, consoleToggle),
+    el(
+      "div",
+      { class: "optional-surface-controls" },
+      recorderToggle,
+      consoleToggle,
+    ),
     recorderPanel,
     consolePanel,
   );

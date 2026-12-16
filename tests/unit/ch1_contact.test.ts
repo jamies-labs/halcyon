@@ -67,5 +67,12 @@ describe("Chapter 1 Contact", () => {
     expect(styles).toMatch(
       /@media \(min-width: 48rem\)\s*\{[\s\S]*?\.contact-scene\s*\{[\s\S]*?grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\);/,
     );
+    const openDock = styles.match(
+      /\.shell:has\([^{}]+\)\s+\.recorder-dock\s*\{([^}]+)\}/,
+    )?.[1];
+    expect(
+      openDock?.match(/\balign-self:\s*([\w-]+)/)?.[1],
+      "the optional dock must fit its contents beside the crew handoff",
+    ).toBe("start");
   });
 });

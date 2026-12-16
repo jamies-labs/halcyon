@@ -216,9 +216,7 @@ describe("design contract activation", () => {
       recorder,
       "recorder interaction scenario must be present",
     ).toBeDefined();
-    expect(recorder?.ready_selector).toBe(
-      "[data-testid=test-console-panel]",
-    );
+    expect(recorder?.ready_selector).toBe("[data-testid=recorder-toggle]");
     expect(recorder?.setup?.settled_selector).toBe(
       "[data-testid=sim-tool-details]",
     );
@@ -277,7 +275,7 @@ describe("design contract activation", () => {
     expect(opened?.setup?.settled_selector).toBe(
       "[data-testid=sim-tool-details]",
     );
-    expect(opened?.ready_selector).toBe("[data-testid=test-console-panel]");
+    expect(opened?.ready_selector).toBe("[data-testid=recorder-toggle]");
   });
 
   it("declares closed live-tool and retry evidence for the recorder outcomes", () => {
@@ -329,9 +327,9 @@ describe("design contract activation", () => {
     expect(liveTools?.setup?.settled_selector).toBe(
       "[data-testid=sim-tool-details]",
     );
-    expect(liveTools?.ready_selector).toBe("[data-testid=sim-tool-details]");
+    expect(liveTools?.ready_selector).toBe("[data-testid=recorder-toggle]");
     expect(failures?.setup?.settled_selector).toBe("[data-testid=sim-result]");
-    expect(failures?.ready_selector).toBe("[data-testid=sim-result]");
+    expect(failures?.ready_selector).toBe("[data-testid=recorder-toggle]");
     expect(liveTools?.covers.changedPaths).toContain("src/webmcp/registry.ts");
     expect(failures?.covers.changedPaths).toContain("src/ui/speaker.ts");
   });
@@ -383,15 +381,13 @@ describe("design contract activation", () => {
     expect(recorderOpen?.setup?.settled_selector).toBe(
       "[data-testid=sim-tool-details]",
     );
-    expect(recorderOpen?.ready_selector).toBe(
-      "[data-testid=test-console-panel]",
-    );
+    expect(recorderOpen?.ready_selector).toBe("[data-testid=recorder-toggle]");
     expect(liveTools?.setup?.settled_selector).toBe(
       "[data-testid=sim-tool-details]",
     );
-    expect(liveTools?.ready_selector).toBe("[data-testid=sim-tool-details]");
+    expect(liveTools?.ready_selector).toBe("[data-testid=recorder-toggle]");
     expect(failures?.setup?.settled_selector).toBe("[data-testid=sim-result]");
-    expect(failures?.ready_selector).toBe("[data-testid=sim-result]");
+    expect(failures?.ready_selector).toBe("[data-testid=recorder-toggle]");
   });
 
   it("wires the live shell and E2E touch context required by the recorder dock", () => {
@@ -451,9 +447,7 @@ describe("design contract activation", () => {
         "src/styles.css",
       ]),
     );
-    expect(crewReady?.ready_selector).toBe(
-      "[data-testid=ch5-handoff-status]",
-    );
+    expect(crewReady?.ready_selector).toBe("[data-testid=ch5-handoff-status]");
     expect(crewReady?.setup?.settled_selector).toBe(
       "[data-testid=ch5-crew-ready-status]",
     );

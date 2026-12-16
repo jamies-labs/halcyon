@@ -317,6 +317,97 @@ test("optional recorder stays view-only and test controls mount on demand", asyn
   );
 });
 
+test("normal crew start keeps the recorder and test console optional", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 375, height: 900 });
+  await page.goto("/");
+  await page.getByTestId("gate-start").click();
+  await expect(page.getByTestId("gate")).toBeHidden();
+  await expect(page.getByTestId("crew-action-ch1")).toBeVisible();
+
+  const recorderToggle = page.getByRole("button", {
+    name: "Flight recorder — mission history (optional)",
+    exact: true,
+  });
+  const consoleToggle = page.getByRole("button", {
+    name: "Test console (optional — not part of normal play)",
+    exact: true,
+  });
+  const recorder = page.getByTestId("recorder-panel");
+  const consolePanel = page.getByTestId("test-console-panel");
+  const select = page.getByTestId("sim-tool-select");
+  const args = page.getByTestId("sim-args");
+  const invoke = page.getByTestId("sim-invoke");
+  const controls = [select, args, invoke];
+
+  await expect(recorderToggle).toBeVisible();
+  await expect(consoleToggle).toBeVisible();
+  await expect(page.getByTestId("stage")).not.toContainText("Test console");
+  await expect(recorder).toBeHidden();
+  await expect(consolePanel).toBeHidden();
+  for (const control of controls) await expect(control).toHaveCount(0);
+
+  await page.getByTestId("goto-ch1").focus();
+  await page.keyboard.press("Tab");
+  await expect(recorderToggle).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(recorder).toBeVisible();
+  const log = recorder.getByTestId("recorder-log");
+  await expect(log).toHaveText("No mission events recorded yet.");
+  for (const control of controls) await expect(control).toHaveCount(0);
+
+  await page.keyboard.press("Tab");
+  await expect(consoleToggle).toBeFocused();
+  await expect(consoleToggle).toHaveCSS("outline-style", "solid");
+  await page.keyboard.press("Enter");
+  await expect(consoleToggle).toBeFocused();
+  await expect(consoleToggle).toHaveAttribute("aria-expanded", "true");
+  for (const control of controls) await expect(control).toBeVisible();
+  await expect(
+    recorder.locator("select, textarea, [data-testid=sim-invoke]"),
+  ).toHaveCount(0);
+
+  await select.selectOption("boot_handshake");
+  await args.fill("{ }");
+  await page.keyboard.press("Tab");
+  await expect(invoke).toBeFocused();
+  await page.keyboard.press("Enter");
+  const result = consolePanel.getByTestId("sim-result");
+  await expect(result).toContainText("NO_MAINS_POWER");
+  await expect(log).toContainText("boot_handshake (sim");
+  await expect(log).not.toContainText("No mission events recorded yet.");
+  await expect(invoke).toBeFocused();
+
+  await page.keyboard.press("Shift+Tab");
+  await expect(args).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(select).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(consolePanel.getByTestId("test-console-close")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(consolePanel).toBeHidden();
+  await expect(consoleToggle).toBeFocused();
+  await expect(recorder).toBeVisible();
+  for (const control of controls) await expect(control).toHaveCount(0);
+
+  await consoleToggle.tap();
+  await expect(result).toContainText("NO_MAINS_POWER");
+  await expect(args).toHaveValue("{ }");
+  for (const width of [375, 768, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const panel of [recorder, consolePanel]) {
+      await expect(panel).toBeVisible();
+      expect(
+        await panel.evaluate(
+          (element) => element.scrollWidth - element.clientWidth,
+        ),
+        `optional panel must fit at ${width}px`,
+      ).toBeLessThanOrEqual(0);
+    }
+  }
+});
+
 test("simulator shows selected tool description schema and valid example", async ({
   page,
 }) => {
