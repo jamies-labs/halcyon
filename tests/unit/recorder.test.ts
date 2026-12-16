@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CHAPTERS } from "../../src/game/chapters";
+import type { ChapterCtx } from "../../src/game/chapters/types";
+import { initialState, Store } from "../../src/game/store";
 import { mountRecorderPanel, Recorder } from "../../src/ui/recorder";
 import { Speaker } from "../../src/ui/speaker";
 import { ToolRegistry } from "../../src/webmcp/registry";
@@ -110,7 +113,10 @@ async function settleSimulatorResult(): Promise<void> {
 
 function openTestConsole(root: FakeElement): void {
   const toggle = root.querySelector("[data-testid=test-console-toggle]");
-  expect(toggle, "the optional test console needs an explicit control").not.toBeNull();
+  expect(
+    toggle,
+    "the optional test console needs an explicit control",
+  ).not.toBeNull();
   toggle?.dispatch("click");
 }
 
@@ -170,7 +176,9 @@ describe("Recorder outcomes", () => {
 
     const recorderToggle = root.querySelector("[data-testid=recorder-toggle]");
     const recorderPanel = root.querySelector("[data-testid=recorder-panel]");
-    const consoleToggle = root.querySelector("[data-testid=test-console-toggle]");
+    const consoleToggle = root.querySelector(
+      "[data-testid=test-console-toggle]",
+    );
     expect(textOf(recorderToggle!)).toBe(
       "Flight recorder — mission history (optional)",
     );
@@ -183,8 +191,12 @@ describe("Recorder outcomes", () => {
 
     recorderToggle?.dispatch("click");
     expect(recorderPanel?.hidden).toBe(false);
-    expect(recorderPanel?.querySelector("[data-testid=recorder-log]")).not.toBeNull();
-    expect(recorderPanel?.querySelector("[data-testid=sim-tool-select]")).toBeNull();
+    expect(
+      recorderPanel?.querySelector("[data-testid=recorder-log]"),
+    ).not.toBeNull();
+    expect(
+      recorderPanel?.querySelector("[data-testid=sim-tool-select]"),
+    ).toBeNull();
 
     consoleToggle?.dispatch("click");
     const select = root.querySelector("[data-testid=sim-tool-select]");
@@ -381,6 +393,119 @@ describe("Recorder outcomes", () => {
       textOf(result!),
       "schema failures must retain their recovery hint",
     ).toContain("Check the tool inputSchema and correct the arguments.");
+  });
+
+  it("shows real power recovery in the test console and keeps it off the ship speaker", async ({
+    onTestFinished,
+  }) => {
+    vi.useFakeTimers();
+    const recorder = new Recorder();
+    const speakerRoot = new FakeElement();
+    const speaker = new Speaker(speakerRoot as unknown as HTMLElement);
+    const registry = new ToolRegistry(null, (entry) => {
+      recorder.record(entry);
+      speaker.record(entry);
+    });
+    const root = new FakeElement();
+    const stage = new FakeElement();
+    stage.setAttribute("class", "stage");
+    root.append(stage, speakerRoot);
+    const chapter = CHAPTERS[3]!;
+    onTestFinished(() => {
+      chapter.unmount();
+      vi.useRealTimers();
+    });
+    const ctx: ChapterCtx = {
+      isSimulatorSession: false,
+      store: new Store(initialState()),
+      registry,
+      stage: stage as unknown as HTMLElement,
+      audio: { alarm: vi.fn() } as unknown as ChapterCtx["audio"],
+      speaker,
+      recorder,
+      complete: vi.fn(),
+    };
+    registry.setTools(chapter.tools(ctx));
+    chapter.mount(ctx);
+    const fuseTray = stage.querySelector("[data-testid=fuse-tray]")!;
+    expect(fuseTray.children, "no route has been accepted").toHaveLength(0);
+    mountRecorderPanel(recorder, registry, root as unknown as HTMLElement);
+    openTestConsole(root);
+    const tool = root.querySelector("[data-testid=sim-tool-select]")!;
+    const args = root.querySelector("[data-testid=sim-args]")!;
+    const invoke = root.querySelector("[data-testid=sim-invoke]")!;
+    const result = root.querySelector("[data-testid=sim-result]")!;
+    const log = root.querySelector("[data-testid=recorder-log]")!;
+    tool.value = "route_power";
+    tool.dispatch("change");
+
+    args.value = JSON.stringify({
+      allocations: [
+        { subsystem: "life_support", amps: 40 },
+        { subsystem: "drive", amps: 40 },
+      ],
+    });
+    invoke.dispatch("click");
+    await settleSimulatorResult();
+    expect(textOf(result)).toContain("OVER_BUDGET");
+    expect(textOf(result)).toContain("Requested 80A of a 60A budget.");
+    expect(
+      textOf(speakerRoot),
+      "normal speaker must hide the deciding budget",
+    ).not.toContain("Requested 80A");
+    expect(textOf(result)).toContain(
+      "Reduce the total to 60A or less and retry route_power.",
+    );
+    expect(textOf(result)).toContain("No crew action for this attempt.");
+    expect(textOf(result)).toContain(
+      "Wait for route_power to accept the corrected allocation",
+    );
+    expect(textOf(result)).toContain(
+      "Power draw and physical fuse state did not change.",
+    );
+    expect(textOf(log)).toContain("Requested 80A of a 60A budget.");
+
+    args.value = '{"allocations":[{"subsystem":"life_support","amps":0}]}';
+    invoke.dispatch("click");
+    await settleSimulatorResult();
+    expect(textOf(result)).toContain(
+      "life_support browns out below 18A (got 0A).",
+    );
+    expect(textOf(result)).not.toContain("OVER_BUDGET");
+    expect(textOf(speakerRoot)).toContain(
+      "Power route rejected. Follow the current fuse guidance.",
+    );
+    expect(textOf(speakerRoot)).not.toMatch(
+      /life_support|18A|60A|BROWNOUT|OVER_BUDGET/,
+    );
+    expect(textOf(stage)).not.toMatch(
+      /life_support|18A|60A|BROWNOUT|OVER_BUDGET/,
+    );
+    expect(textOf(log)).toContain(
+      "life_support browns out below 18A (got 0A).",
+    );
+    expect(
+      fuseTray.children,
+      "both rejected routes leave the tray empty",
+    ).toHaveLength(0);
+
+    const route = await registry.invoke("route_power", {
+      allocations: [
+        { subsystem: "life_support", amps: 18 },
+        { subsystem: "comms", amps: 8 },
+        { subsystem: "sensors", amps: 6 },
+        { subsystem: "lights", amps: 4 },
+        { subsystem: "drive", amps: 14 },
+      ],
+    });
+    expect(route.outcome.ok).toBe(true);
+    expect(fuseTray.children).toHaveLength(5);
+    for (const fuse of fuseTray.children) {
+      expect(fuse).toBeInstanceOf(FakeElement);
+      if (typeof fuse === "string") continue;
+      expect(fuse.tagName).toBe("button");
+      expect(fuse.attributes.get("aria-label")).toContain("crew hands only");
+    }
   });
 
   it("renders outcome guidance, returned data, and live tool replacements without leaking agent-only data", async () => {

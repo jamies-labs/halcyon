@@ -23,6 +23,15 @@ const SUBSYSTEMS: readonly Subsystem[] = [
 
 type Allocation = { subsystem: Subsystem; amps: number };
 
+const ROUTE_RECOVERY = {
+  human_action:
+    "No crew action for this attempt. Follow the current fuse guidance.",
+  wait_for:
+    "Wait for route_power to accept the corrected allocation before asking the crew to seat new fuses.",
+  state_consequence:
+    "No route was accepted. Power draw and physical fuse state did not change.",
+};
+
 const SUBSYSTEM_LABELS: Record<Subsystem, string> = {
   life_support: "Life support",
   comms: "Comms",
@@ -249,8 +258,7 @@ export const ch3: Chapter = {
     return [
       {
         name: "read_power_telemetry",
-        description:
-          "HALCYON reads the current draw and 60A total budget. Next, HALCYON alone calls route_power with an allocations array of subsystem/amps objects; the crew never routes power and physically seats every fuse shown only after a route is accepted. Required subsystem minimums are taught one at a time by structured BROWNOUT results.",
+        description: `Read current subsystem draw and the ${BUDGET_AMPS}A total budget. HALCYON alone calls route_power with an allocations array of {subsystem, amps} entries. Start with the 0A probe in the route_power schema and keep each minimum revealed by BROWNOUT. The crew physically seats fuses only after HALCYON submits an accepted route.`,
         inputSchema: {
           type: "object",
           additionalProperties: false,
@@ -268,8 +276,7 @@ export const ch3: Chapter = {
       },
       {
         name: "route_power",
-        description:
-          "HALCYON alone allocates power within the 60A budget. Submit allocations as an array of unique objects with subsystem (life_support, comms, drive, sensors, lights, or heaters) and integer amps from 0 to 40. Omitted subsystems receive 0A. Follow each BROWNOUT minimum in order; after acceptance, ask the crew to seat every physical fuse shown, one at a time. Re-routing pops and resets the full fuse set.",
+        description: `HALCYON alone routes power within the ${BUDGET_AMPS}A total budget. Send allocations with one {subsystem, amps} entry per supplied subsystem (integer amps, 0–40). Omitted subsystems receive 0A. Start with the schema's 0A probe. On BROWNOUT, set the named subsystem to min_amps, keep earlier minimums, and retry. On OVER_BUDGET, trim excess draw and retry. After acceptance, the crew physically seats each fuse, one at a time. Re-routing resets all fuses.`,
         inputSchema: {
           type: "object",
           required: ["allocations"],
@@ -278,7 +285,9 @@ export const ch3: Chapter = {
             allocations: {
               type: "array",
               minItems: 1,
-              maxItems: 6,
+              maxItems: SUBSYSTEMS.length,
+              description: `One entry per supplied subsystem, totaling ${BUDGET_AMPS}A or less. Omitted subsystems receive 0A. Use the example as a probe for the first BROWNOUT.`,
+              examples: [[{ subsystem: "life_support", amps: 0 }]],
               items: {
                 type: "object",
                 required: ["subsystem", "amps"],
@@ -321,13 +330,10 @@ export const ch3: Chapter = {
               ok: false,
               code: "OVER_BUDGET",
               detail: `Requested ${total}A of a ${BUDGET_AMPS}A budget.`,
-              hint: "Reduce the total to 60A or less.",
-              human_action:
-                "Ask the crew to keep hands clear of the physical fuses until HALCYON has a valid route.",
-              wait_for:
-                "Wait for HALCYON to submit an allocation within the 60A budget before the crew seats any fuse.",
-              state_consequence:
-                "No route was accepted and the physical fuse state did not change.",
+              hint: `Reduce the total to ${BUDGET_AMPS}A or less and retry route_power. Trim excess draw while keeping learned minimums.`,
+              requested_amps: total,
+              budget_amps: BUDGET_AMPS,
+              ...ROUTE_RECOVERY,
             };
           }
 
@@ -338,13 +344,10 @@ export const ch3: Chapter = {
                 ok: false,
                 code: "BROWNOUT",
                 detail: `${subsystem} browns out below ${minimum}A (got ${supplied}A).`,
-                hint: `Give ${subsystem} at least ${minimum}A and route again. Other subsystems may have minimums too.`,
-                human_action:
-                  "Ask the crew to keep hands clear of the physical fuses until HALCYON has a stable route.",
-                wait_for:
-                  "Wait for HALCYON to correct the brownout and submit a valid route before the crew seats any fuse.",
-                state_consequence:
-                  "No route was accepted and the physical fuse state did not change.",
+                hint: `Set ${subsystem} to at least ${minimum}A, keep the minimums already learned, and call route_power again.`,
+                subsystem,
+                min_amps: minimum,
+                ...ROUTE_RECOVERY,
               };
             }
           }
@@ -365,7 +368,8 @@ export const ch3: Chapter = {
           const routeMessage = rerouted
             ? "Allocation changed — every fuse popped. Seat the new set again."
             : `Route accepted — ${poppedFuseCount} ${poppedFuseCount === 1 ? "fuse" : "fuses"} popped. Seat ${poppedFuseCount === 1 ? "it" : "them"} one at a time.`;
-          if (stabilizationStatus) stabilizationStatus.textContent = routeMessage;
+          if (stabilizationStatus)
+            stabilizationStatus.textContent = routeMessage;
           ctx.speaker.say(routeMessage, rerouted ? "urgent" : "calm");
           ctx.recorder.addHuman(routeMessage);
           return {
@@ -374,8 +378,7 @@ export const ch3: Chapter = {
               "Ask the crew to physically seat every popped powered fuse, holding each until it clicks home.",
             wait_for:
               "Wait until every powered fuse is seated and the bus has held stable before continuing.",
-            state_consequence:
-              `The accepted allocation popped ${poppedFuseCount} physical ${poppedFuseCount === 1 ? "fuse" : "fuses"}; power remains unchanged until the crew seats ${poppedFuseCount === 1 ? "it" : "them"} and stabilization completes.`,
+            state_consequence: `The accepted allocation popped ${poppedFuseCount} physical ${poppedFuseCount === 1 ? "fuse" : "fuses"}; power remains unchanged until the crew seats ${poppedFuseCount === 1 ? "it" : "them"} and stabilization completes.`,
             data: {
               accepted: pending,
               next: "Crew must hold each popped fuse until it clicks, then the bus holds stable.",

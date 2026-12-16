@@ -1,11 +1,15 @@
 import { expect, test, type Page } from "@playwright/test";
+import type { HostToolDescriptor } from "../../src/webmcp/shim";
 
 type Invocation = {
   outcome: {
     ok: boolean;
     code?: string;
     detail?: string;
+    hint?: string;
     data?: unknown;
+    subsystem?: string;
+    min_amps?: number;
     human_action?: unknown;
     wait_for?: unknown;
     state_consequence?: unknown;
@@ -19,6 +23,62 @@ const minimumRoute = [
   { subsystem: "lights", amps: 4 },
   { subsystem: "drive", amps: 14 },
 ];
+
+type PowerHostWindow = typeof window & {
+  __powerTools: Map<string, HostToolDescriptor>;
+};
+type Allocation = { subsystem: string; amps: number };
+
+async function openRegisteredPower(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      "halcyon.save.v1",
+      JSON.stringify({
+        chapter: 3,
+        chapterDone: {
+          1: true,
+          2: true,
+          3: false,
+          4: false,
+          5: false,
+          6: false,
+        },
+      }),
+    );
+    const tools = new Map<string, HostToolDescriptor>();
+    (window as PowerHostWindow).__powerTools = tools;
+    Object.defineProperty(document, "modelContext", {
+      configurable: true,
+      value: {
+        registerTool(tool: HostToolDescriptor) {
+          tools.set(tool.name, tool);
+          return { unregister: () => tools.delete(tool.name) };
+        },
+      },
+    });
+  });
+  await page.goto("/?fast=1");
+  await page.getByTestId("gate-start").click();
+}
+
+async function invokeRegistered(
+  page: Page,
+  name: string,
+  args: Record<string, unknown> = {},
+): Promise<Invocation & { isError?: boolean }> {
+  return page.evaluate(
+    async ({ name, args }) => {
+      const tool = (window as PowerHostWindow).__powerTools.get(name);
+      if (!tool) throw new Error(`WebMCP tool ${name} was not registered`);
+      const reply = await tool.execute(args);
+      return {
+        outcome: JSON.parse(reply.content[0]!.text) as Invocation["outcome"],
+        isError: reply.isError,
+      };
+    },
+    { name, args },
+  );
+}
 
 async function route(page: Page, allocations: unknown): Promise<Invocation> {
   return (await page.evaluate(
@@ -43,56 +103,70 @@ test.beforeEach(async ({ page }) => {
   await page.goto("/?fast=1&sim=1&ch=3");
 });
 
-test("Power registers read_power_telemetry with the real read-only host annotation", async ({
+test("Power WebMCP contract is sufficient without simulator state", async ({
   page,
 }) => {
-  await page.addInitScript(() => {
-    const registeredTools: Array<{
-      name: string;
-      annotations?: { readOnlyHint?: boolean };
-    }> = [];
-    Object.defineProperty(window, "__powerRegisteredTools", {
-      configurable: true,
-      value: registeredTools,
-    });
-    Object.defineProperty(document, "modelContext", {
-      configurable: true,
-      value: {
-        registerTool(tool: {
-          name: string;
-          annotations?: { readOnlyHint?: boolean };
-        }) {
-          registeredTools.push({
-            name: tool.name,
-            annotations: tool.annotations,
-          });
-          return { unregister() {} };
-        },
-      },
-    });
-  });
-  await page.goto("/?fast=1&sim=1&ch=3");
-
-  const powerTool = await page.evaluate(() =>
-    (
-      window as typeof window & {
-        __powerRegisteredTools: Array<{
-          name: string;
-          annotations?: { readOnlyHint?: boolean };
-        }>;
-      }
-    ).__powerRegisteredTools.find(
-      (tool) => tool.name === "read_power_telemetry",
+  await openRegisteredPower(page);
+  const tools = await page.evaluate(() =>
+    [...(window as PowerHostWindow).__powerTools.values()].map(
+      ({ name, annotations, description, inputSchema }) => ({
+        name,
+        annotations,
+        description,
+        inputSchema,
+      }),
     ),
   );
-  expect(powerTool).toEqual({
-    name: "read_power_telemetry",
-    annotations: { readOnlyHint: true },
+  const telemetryTool = tools.find(
+    ({ name }) => name === "read_power_telemetry",
+  );
+  const routeTool = tools.find(({ name }) => name === "route_power");
+  expect(telemetryTool?.annotations).toEqual({ readOnlyHint: true });
+  expect(telemetryTool?.description).toContain("60A total budget");
+  expect(telemetryTool?.description).toContain(
+    "HALCYON alone calls route_power",
+  );
+  expect(telemetryTool?.description).toContain("0A probe");
+  expect(telemetryTool?.description).toContain("crew physically seats fuses");
+  expect(routeTool?.description).toContain("60A total budget");
+  expect(routeTool?.description).toContain(
+    "set the named subsystem to min_amps",
+  );
+  expect(routeTool?.description).toContain(
+    "On OVER_BUDGET, trim excess draw and retry.",
+  );
+  expect(routeTool?.description).toContain("crew physically seats each fuse");
+  expect(routeTool?.description).toContain("Re-routing resets all fuses");
+  expect(routeTool?.inputSchema).toMatchObject({
+    type: "object",
+    additionalProperties: false,
+    required: ["allocations"],
+    properties: {
+      allocations: {
+        type: "array",
+        description: expect.stringContaining("totaling 60A or less"),
+        examples: [[{ subsystem: "life_support", amps: 0 }]],
+        items: {
+          type: "object",
+          required: ["subsystem", "amps"],
+          properties: {
+            subsystem: {
+              enum: [
+                "life_support",
+                "comms",
+                "drive",
+                "sensors",
+                "lights",
+                "heaters",
+              ],
+            },
+            amps: { type: "integer", minimum: 0, maximum: 40 },
+          },
+        },
+      },
+    },
   });
-
-  const telemetry = (await page.evaluate(() =>
-    window.halcyonSim.invoke("read_power_telemetry", {}),
-  )) as Invocation;
+  const telemetry = await invokeRegistered(page, "read_power_telemetry");
   expect(telemetry.outcome).toEqual({
     ok: true,
     data: {
@@ -108,48 +182,13 @@ test("Power registers read_power_telemetry with the real read-only host annotati
       routed: false,
     },
   });
-});
-
-test("Power tool descriptions declare the agent and crew roles", async ({
-  page,
-}) => {
-  await page.addInitScript(() => {
-    const descriptions: Array<{ name: string; description: string }> = [];
-    Object.defineProperty(window, "__powerToolDescriptions", {
-      configurable: true,
-      value: descriptions,
-    });
-    Object.defineProperty(document, "modelContext", {
-      configurable: true,
-      value: {
-        registerTool(tool: { name: string; description: string }) {
-          descriptions.push({ name: tool.name, description: tool.description });
-          return { unregister() {} };
-        },
-      },
-    });
-  });
-  await page.goto("/?fast=1&sim=1&ch=3");
-
-  const descriptions = await page.evaluate(
-    () =>
-      (
-        window as typeof window & {
-          __powerToolDescriptions: Array<{ name: string; description: string }>;
-        }
-      ).__powerToolDescriptions,
+  const stage = page.getByTestId("stage");
+  await expect(stage).toBeVisible();
+  await expect(stage).not.toContainText(
+    /life_support|60A|read_power_telemetry/,
   );
-  const telemetry = descriptions.find(
-    ({ name }) => name === "read_power_telemetry",
-  );
-  const routePower = descriptions.find(({ name }) => name === "route_power");
-
-  expect(telemetry?.description).toBe(
-    "HALCYON reads the current draw and 60A total budget. Next, HALCYON alone calls route_power with an allocations array of subsystem/amps objects; the crew never routes power and physically seats every fuse shown only after a route is accepted. Required subsystem minimums are taught one at a time by structured BROWNOUT results.",
-  );
-  expect(routePower?.description).toBe(
-    "HALCYON alone allocates power within the 60A budget. Submit allocations as an array of unique objects with subsystem (life_support, comms, drive, sensors, lights, or heaters) and integer amps from 0 to 40. Omitted subsystems receive 0A. Follow each BROWNOUT minimum in order; after acceptance, ask the crew to seat every physical fuse shown, one at a time. Re-routing pops and resets the full fuse set.",
-  );
+  await expect(stage.getByRole("button")).toHaveCount(0);
+  await expect(page.getByTestId("test-console-panel")).toBeHidden();
 });
 
 test("route power returns crew handoff fields for accepted and rejected routes", async ({
@@ -228,59 +267,137 @@ test("route_power rejects invalid allocations, duplicates, and an 80A request", 
   expect(overBudget.outcome.detail).toBe("Requested 80A of a 60A budget.");
 });
 
-test("brownouts reveal minimums one at a time, life_support first", async ({
+test("Power recovery follows registered tool results only", async ({
   page,
 }) => {
-  for (const [allocations, subsystem, amps] of [
-    [[{ subsystem: "drive", amps: 10 }], "life_support", 18],
-    [
-      [
-        { subsystem: "life_support", amps: 18 },
-        { subsystem: "drive", amps: 10 },
-      ],
-      "comms",
-      8,
-    ],
-    [
-      [
-        { subsystem: "life_support", amps: 18 },
-        { subsystem: "comms", amps: 8 },
-        { subsystem: "drive", amps: 10 },
-      ],
-      "sensors",
-      6,
-    ],
-    [
-      [
-        { subsystem: "life_support", amps: 18 },
-        { subsystem: "comms", amps: 8 },
-        { subsystem: "sensors", amps: 6 },
-        { subsystem: "drive", amps: 10 },
-      ],
-        "lights",
-        4,
-      ],
-      [
-        [
-          { subsystem: "life_support", amps: 18 },
-          { subsystem: "comms", amps: 8 },
-          { subsystem: "sensors", amps: 6 },
-          { subsystem: "lights", amps: 4 },
-        ],
-        "drive",
-        14,
-      ],
-  ] as const) {
-    const brownout = await route(page, allocations);
-    expect(brownout.outcome.code).toBe("BROWNOUT");
-    expect(brownout.outcome.detail).toContain(
-      `${subsystem} browns out below ${amps}A`,
+  await openRegisteredPower(page);
+  const allocations = await page.evaluate(() => {
+    const schema = (window as PowerHostWindow).__powerTools.get("route_power")
+      ?.inputSchema as {
+      properties: { allocations: { examples: Allocation[][] } };
+    };
+    return schema.properties.allocations.examples[0]!;
+  });
+  const fuses = page.getByTestId("stage").locator("[data-fuse]");
+  const initial = await invokeRegistered(page, "read_power_telemetry");
+
+  for (const { subsystem, amps } of minimumRoute) {
+    const { isError, outcome } = await invokeRegistered(page, "route_power", {
+      allocations,
+    });
+    expect(isError, `${subsystem} is reported as an error by WebMCP`).toBe(
+      true,
     );
-    for (const other of ["life_support", "comms", "sensors", "lights"]) {
-      if (other !== subsystem)
-        expect(brownout.outcome.detail).not.toContain(other);
+    expect(outcome).toMatchObject({
+      ok: false,
+      code: "BROWNOUT",
+      subsystem,
+      min_amps: amps,
+      detail: `${subsystem} browns out below ${amps}A (got 0A).`,
+      hint: `Set ${subsystem} to at least ${amps}A, keep the minimums already learned, and call route_power again.`,
+      human_action:
+        "No crew action for this attempt. Follow the current fuse guidance.",
+      wait_for:
+        "Wait for route_power to accept the corrected allocation before asking the crew to seat new fuses.",
+      state_consequence:
+        "No route was accepted. Power draw and physical fuse state did not change.",
+    });
+    for (const other of minimumRoute) {
+      if (other.subsystem !== subsystem) {
+        expect(outcome.detail).not.toContain(other.subsystem);
+      }
     }
+    await expect(fuses).toHaveCount(0);
+    expect(await invokeRegistered(page, "read_power_telemetry")).toEqual(
+      initial,
+    );
+
+    const current = allocations.find(
+      (entry) => entry.subsystem === outcome.subsystem,
+    );
+    if (current) current.amps = outcome.min_amps!;
+    else
+      allocations.push({
+        subsystem: outcome.subsystem!,
+        amps: outcome.min_amps!,
+      });
   }
+  expect(allocations).toEqual(minimumRoute);
+  const accepted = await invokeRegistered(page, "route_power", { allocations });
+  expect(accepted.isError).toBeUndefined();
+  expect(accepted.outcome).toMatchObject({
+    ok: true,
+    data: {
+      accepted: {
+        life_support: 18,
+        comms: 8,
+        sensors: 6,
+        lights: 4,
+        drive: 14,
+      },
+    },
+  });
+  expect(await invokeRegistered(page, "read_power_telemetry")).toEqual(initial);
+  await expect(fuses).toHaveCount(5);
+  await expect(page.getByTestId("stage")).not.toContainText(
+    /life_support|18A|60A/,
+  );
+  await expect(page.getByTestId("speaker-panel")).not.toContainText(
+    /life_support|18A|60A|BROWNOUT/,
+  );
+});
+
+test("Power over-budget outcome is readable in the existing simulator", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 375, height: 900 });
+  await page.getByTestId("recorder-toggle").click();
+  await page.getByTestId("test-console-toggle").click();
+  await page.getByTestId("sim-tool-select").selectOption("route_power");
+  const args = page.getByTestId("sim-args");
+  const invoke = page.getByTestId("sim-invoke");
+  const result = page.getByTestId("sim-result");
+  const overBudget = JSON.stringify({
+    allocations: [
+      { subsystem: "life_support", amps: 40 },
+      { subsystem: "drive", amps: 40 },
+    ],
+  });
+  await args.fill(overBudget);
+  await expect(result).not.toContainText("OVER_BUDGET");
+  await invoke.press("Enter");
+  await expect(result).toBeVisible();
+  await expect(result).toHaveAttribute("aria-live", "polite");
+  await expect(result).toContainText("OVER_BUDGET");
+  await expect(result).toContainText("Requested 80A of a 60A budget.");
+  await expect(result).toContainText(
+    "Reduce the total to 60A or less and retry route_power.",
+  );
+  await expect(result).toContainText("No crew action for this attempt.");
+  await expect(result).toContainText(
+    "Wait for route_power to accept the corrected allocation",
+  );
+  await expect(result).toContainText(
+    "Power draw and physical fuse state did not change.",
+  );
+  await expect(args).toHaveValue(overBudget);
+  await expect(invoke).toBeFocused();
+  await expect(page.getByTestId("recorder-log")).toContainText(
+    "Requested 80A of a 60A budget.",
+  );
+
+  await args.fill(
+    JSON.stringify({
+      allocations: [
+        { subsystem: "life_support", amps: 40 },
+        { subsystem: "drive", amps: 20 },
+      ],
+    }),
+  );
+  await invoke.press("Enter");
+  await expect(result).toContainText("comms browns out below 8A (got 0A).");
+  await expect(result).not.toContainText("OVER_BUDGET");
+  await expect(invoke).toBeFocused();
 });
 
 test("valid routing pops fuses; seating them all plus stability completes the chapter", async ({
@@ -354,7 +471,10 @@ test("Power fuse guidance exposes hold progress, persistent state, and stabiliza
 
   const life = page.locator('[data-fuse="life_support"]');
   const lifeBox = await life.boundingBox();
-  await page.mouse.move(lifeBox!.x + lifeBox!.width / 2, lifeBox!.y + lifeBox!.height / 2);
+  await page.mouse.move(
+    lifeBox!.x + lifeBox!.width / 2,
+    lifeBox!.y + lifeBox!.height / 2,
+  );
   await page.mouse.down();
   await page.waitForTimeout(50);
   await expect(page.getByTestId("fuse-state-life_support")).toHaveText(
@@ -539,7 +659,7 @@ test("Power broadcast and review scenario preserve cooperative evidence", async 
       viewports: number[];
       theme?: string;
       ready_selector: string;
-      covers: { changedPaths: string[]; requirementKeys: unknown };
+      covers: { changedPaths: string[]; requirementKeys: unknown[] };
     }>;
   };
   const scenario = manifest.scenarios.find(
@@ -550,9 +670,7 @@ test("Power broadcast and review scenario preserve cooperative evidence", async 
   expect(scenario?.state).toBe("resolved");
   expect(scenario?.viewports).toEqual([375, 1280]);
   expect(scenario?.theme).toBe("light");
-  expect(scenario?.ready_selector).toBe(
-    "[data-testid=power-crew-guidance]",
-  );
+  expect(scenario?.ready_selector).toBe("[data-testid=power-crew-guidance]");
   expect(scenario?.covers.changedPaths).toContain(
     "src/game/chapters/ch3_power.ts",
   );

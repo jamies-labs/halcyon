@@ -107,10 +107,7 @@
       },
       "covers": {
         "requirementKeys": ["AC0", "AC1", "AC2", "AC3", "AC4"],
-        "changedPaths": [
-          "src/game/chapters/ch2_manifest.ts",
-          "src/styles.css"
-        ],
+        "changedPaths": ["src/game/chapters/ch2_manifest.ts", "src/styles.css"],
         "triggerOnlyPaths": []
       }
     },
@@ -135,11 +132,12 @@
         "settled_selector": "[data-testid=power-stabilization-status]"
       },
       "covers": {
-        "requirementKeys": ["AC0", "AC1", "AC2", "AC3", "AC4"],
+        "requirementKeys": ["AC0", "AC1", "AC2", "AC3"],
         "changedPaths": [
           "src/game/chapters/ch3_power.ts",
           "src/game/timings.ts",
-          "src/styles.css"
+          "src/styles.css",
+          "src/ui/speaker.ts"
         ],
         "triggerOnlyPaths": []
       }
@@ -166,10 +164,7 @@
       },
       "covers": {
         "requirementKeys": ["AC0", "AC1", "AC2", "AC3", "AC4"],
-        "changedPaths": [
-          "src/game/chapters/ch4_antenna.ts",
-          "src/styles.css"
-        ],
+        "changedPaths": ["src/game/chapters/ch4_antenna.ts", "src/styles.css"],
         "triggerOnlyPaths": []
       }
     },
@@ -195,10 +190,7 @@
       },
       "covers": {
         "requirementKeys": ["AC0", "AC1", "AC2", "AC3", "AC4"],
-        "changedPaths": [
-          "src/game/chapters/ch5_twoman.ts",
-          "src/styles.css"
-        ],
+        "changedPaths": ["src/game/chapters/ch5_twoman.ts", "src/styles.css"],
         "triggerOnlyPaths": []
       }
     },

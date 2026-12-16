@@ -27,8 +27,8 @@ async function invoke(
   args: unknown = {},
 ): Promise<Invocation> {
   return (await page.evaluate(
-    ([tool, input]) => window.halcyonSim.invoke(tool, input),
-    [name, args],
+    ({ tool, input }) => window.halcyonSim.invoke(tool, input),
+    { tool: name, input: args },
   )) as Invocation;
 }
 
@@ -198,6 +198,49 @@ test("all_physical_controls_are_crew_only", async ({ page }) => {
   for (let index = 0; index < 5; index += 1) {
     await expect(fuses.nth(index)).toHaveAccessibleName(new RegExp(CREW_ONLY));
   }
+});
+
+test("Chapter 3 power stays tool-gated and crew-operated", async ({ page }) => {
+  await page.clock.install();
+  await page.goto("/?fast=1&sim=1&ch=2");
+  await page.getByTestId("goto-ch3").press("Enter");
+  const stage = page.getByTestId("stage");
+  const controls = stage.locator("button, [role=button]");
+  const fuses = stage.locator("[data-fuse]");
+  await expect(stage.getByTestId("power-stabilization-status")).toHaveText(
+    "Waiting for HALCYON to route power.",
+  );
+  await expect(controls).toHaveCount(0);
+  await expect(fuses).toHaveCount(0);
+
+  const accepted = await invoke(page, "route_power", {
+    allocations: MINIMUM_ROUTE,
+  });
+  expect(accepted.outcome.ok).toBe(true);
+  await expect(fuses).toHaveCount(5);
+  await expect(controls).toHaveCount(5);
+  for (const { subsystem } of MINIMUM_ROUTE) {
+    await expect(
+      stage.locator(`[data-fuse=${subsystem}]`),
+    ).toHaveAccessibleName(new RegExp(CREW_ONLY));
+  }
+
+  const life = stage.locator("[data-fuse=life_support]");
+  const lifeStatus = stage.getByTestId("fuse-state-life_support");
+  await expect(lifeStatus).toHaveText("× POPPED");
+  await life.focus();
+  await page.keyboard.down("Enter");
+  await page.clock.runFor(200);
+  await page.keyboard.up("Enter");
+  await expect(lifeStatus).toHaveText("● SEATED");
+
+  const rejected = await invoke(page, "route_power", {
+    allocations: [{ subsystem: "life_support", amps: 17 }],
+  });
+  expect(rejected.outcome.code).toBe("BROWNOUT");
+  await expect(lifeStatus).toHaveText("● SEATED");
+  await expect(life).toBeFocused();
+  await expect(fuses).toHaveCount(5);
 });
 
 test("all_gate_outcomes_carry_crew_handoff_fields", async ({ page }) => {

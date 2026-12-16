@@ -53,7 +53,10 @@ export class Speaker {
       return;
     }
 
-    const message = `${record.tool}: ${outcomeSummary(record.outcome)}`;
+    const message =
+      record.tool === "route_power"
+        ? "Power route rejected. Follow the current fuse guidance."
+        : `${record.tool}: ${outcomeSummary(record.outcome)}`;
     const line = el("p", { class: "speaker-line tone-urgent" }, message);
     this.feed.append(line);
     while (this.feed.children.length > 6) this.feed.firstChild?.remove();
