@@ -1,4 +1,7 @@
 import { expect, it } from "vitest";
+import { CHAPTERS } from "../../src/game/chapters";
+import type { ChapterCtx } from "../../src/game/chapters/types";
+import { initialState, Store } from "../../src/game/store";
 
 const documents = import.meta.glob<string>("/docs/qa/co-op-acceptance.md", {
   eager: true,
@@ -39,7 +42,7 @@ it("documents the live two-prompt containment protocol", () => {
   expect(text).toContain("Do not add input-humanness detection");
 });
 
-it("documents Chapter Five real Chrome containment and reliability checks", () => {
+it("chapter_five_real_chrome_protocol_and_containment", async () => {
   const protocol = documents["/docs/qa/co-op-acceptance.md"];
   expect(protocol).toBeTypeOf("string");
   const text = protocol!.replace(/\s+/g, " ");
@@ -58,7 +61,29 @@ it("documents Chapter Five real Chrome containment and reliability checks", () =
     "two simultaneous touch controls",
     "keyboard-only A + Space",
     "recorder",
+    "HALCYON polls `read_gauge` until `crew_ready` is true",
+    "Only HALCYON calls `arm_purge`",
+    "Chapter 6 starts locked",
+    "Run cancellation and recovery checks separately from the three clean runs",
   ]) {
     expect(text).toContain(requirement);
   }
+
+  // The tool reads only the ship store until the crew acknowledges readiness.
+  const store = new Store(initialState());
+  const tools = CHAPTERS[5]!.tools({ store } as ChapterCtx);
+  const read = tools.find(({ name }) => name === "read_gauge")!;
+  const arm = tools.find(({ name }) => name === "arm_purge")!;
+  const briefing =
+    "Before arming, ask the crew to press CREW READY and start their two-control hold when the ship displays ARMED.";
+  expect(await read.execute({})).toMatchObject({
+    human_action: briefing,
+    wait_for: expect.stringContaining("crew_ready true"),
+    data: { crew_ready: false, purged: false },
+  });
+  expect(await arm.execute({})).toMatchObject({
+    code: "CREW_NOT_READY",
+    human_action: briefing,
+    wait_for: expect.stringContaining("crew_ready true"),
+  });
 });

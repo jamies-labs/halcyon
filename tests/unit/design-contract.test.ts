@@ -420,7 +420,11 @@ describe("design contract activation", () => {
         variant?: string;
         viewports: number[];
         ready_selector: string;
-        setup?: { settled_selector?: string };
+        setup?: {
+          settled_selector?: string;
+          local_storage?: Record<string, string>;
+          interactions?: Array<{ action: string; selector: string }>;
+        };
         covers: { changedPaths: string[]; requirementKeys: unknown };
       }>;
     };
@@ -449,8 +453,21 @@ describe("design contract activation", () => {
     );
     expect(crewReady?.ready_selector).toBe("[data-testid=ch5-handoff-status]");
     expect(crewReady?.setup?.settled_selector).toBe(
-      "[data-testid=ch5-crew-ready-status]",
+      "[data-testid=ch5-handoff-status]",
     );
+    const saved = crewReady?.setup?.local_storage?.["halcyon.save.v1"];
+    expect(
+      saved,
+      "the handoff must render before the runner clicks the gate",
+    ).toBeDefined();
+    expect(JSON.parse(saved!)).toEqual({
+      chapter: 5,
+      chapterDone: { 1: true, 2: true, 3: true, 4: true, 5: false, 6: false },
+    });
+    expect(crewReady?.setup?.interactions?.at(-1)).toEqual({
+      action: "click",
+      selector: "[data-testid=ch5-crew-ready]",
+    });
     const requirementKeys = twoMan?.covers.requirementKeys;
     expect(Array.isArray(requirementKeys)).toBe(true);
     if (!Array.isArray(requirementKeys)) {
