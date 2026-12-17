@@ -5,6 +5,10 @@ import { FLAGS, type Chapter, type ChapterCtx } from "./types";
 
 const PERIOD_MS = FAST ? 3_000 : 12_000;
 const SAFE_BAND = [30, 55] as const;
+const CREW_BRIEFING =
+  "Before arming, ask the crew to press CREW READY and start their two-control hold when the ship displays ARMED.";
+const ARM_EXPIRED =
+  "Purge arm window expired before a continuous two-control hold completed.";
 const POINTER_RELEASE_REASONS: Record<string, string> = {
   pointerleave: "pointer left the vent",
   pointercancel: "pointer cancelled",
@@ -85,14 +89,16 @@ function renderVentState(side: VentSide): void {
 function updateSurface(): void {
   renderVentState("left");
   renderVentState("right");
-  const armed = isArmed();
+  const remaining = armedUntil - performance.now();
+  const armed = remaining > 0;
   leftControl?.classList.toggle("vent-armed", armed);
   rightControl?.classList.toggle("vent-armed", armed);
   if (armCountdown) {
+    const seconds = Math.ceil(remaining / 1_000);
     const countdown = purgeComplete
       ? "PURGE COMPLETE — drive pressure is safe."
       : armed
-        ? `ARMED — ${(Math.max(0, armedUntil - performance.now()) / 1_000).toFixed(1)} seconds remaining`
+        ? `ARMED — ${seconds} ${seconds === 1 ? "second" : "seconds"} remaining`
         : crewReady
           ? "Crew ready — waiting for HALCYON to arm the full window."
           : "Not armed — acknowledge crew ready first.";
@@ -108,7 +114,8 @@ function clearOverlap(): void {
   overlap = null;
 }
 
-function resetOverlap(reason: string): void {
+function resetOverlap(ctx: ChapterCtx, reason: string): void {
+  if (overlap) ctx.recorder.addHuman(`Hold reset — ${reason}`);
   clearOverlap();
   if (!purgeComplete) {
     setProgress(0);
@@ -168,16 +175,17 @@ function setInput(
   if (held) sources.add(source);
   else sources.delete(source);
   const nowHeld = sources.size > 0;
+  const name = side === "left" ? "VENT A" : "VENT B";
+  const change = `${name} ${held ? "held" : "released"} (${reason}).`;
+  ctx.recorder.addHuman(change);
   if (wasHeld === nowHeld) return;
 
   const state = nowHeld ? "HELD" : "RELEASED";
   if (side === "left") leftState = state;
   else rightState = state;
-  const name = side === "left" ? "VENT A" : "VENT B";
-  const change = `${name} ${nowHeld ? "held" : "released"} (${reason}).`;
-  ctx.recorder.addHuman(change);
   if (!nowHeld && !purgeComplete) {
     resetOverlap(
+      ctx,
       isArmed() ? `${change} Hold both vents again from 0%.` : change,
     );
     return;
@@ -196,21 +204,17 @@ function releaseCapture(side: VentSide): void {
 }
 
 function clearHeldInputs(ctx: ChapterCtx, reason: string): void {
-  const leftWasHeld = leftSources.size > 0;
-  const rightWasHeld = rightSources.size > 0;
   releaseCapture("left");
   releaseCapture("right");
+  if (leftSources.size) leftState = "RELEASED";
+  if (rightSources.size) rightState = "RELEASED";
+  for (const source of leftSources)
+    ctx.recorder.addHuman(`VENT A released (${source}) — ${reason}`);
+  for (const source of rightSources)
+    ctx.recorder.addHuman(`VENT B released (${source}) — ${reason}`);
   leftSources.clear();
   rightSources.clear();
-  if (leftWasHeld) {
-    leftState = "RELEASED";
-    ctx.recorder.addHuman(`VENT A released (${reason}).`);
-  }
-  if (rightWasHeld) {
-    rightState = "RELEASED";
-    ctx.recorder.addHuman(`VENT B released (${reason}).`);
-  }
-  resetOverlap(reason);
+  resetOverlap(ctx, reason);
 }
 
 function resetChapterState(): void {
@@ -262,8 +266,7 @@ export const ch5: Chapter = {
         readOnly: true,
         execute: () => ({
           ok: true,
-          human_action:
-            "Ask the crew to acknowledge ready, then hold two physical vent controls simultaneously only after HALCYON arms the purge.",
+          human_action: CREW_BRIEFING,
           wait_for:
             "Wait for crew_ready true, pressure inside the safe band, then an armed purge or completion.",
           data: {
@@ -292,8 +295,7 @@ export const ch5: Chapter = {
               detail:
                 "The crew has not acknowledged that both controls are ready.",
               hint: "Ask the crew to press CREW READY, then poll read_gauge and arm inside the safe band.",
-              human_action:
-                "Ask the crew to press the visible CREW READY control before HALCYON arms the purge.",
+              human_action: CREW_BRIEFING,
               wait_for:
                 "Wait for read_gauge to report crew_ready true before trying arm_purge again.",
               state_consequence:
@@ -323,14 +325,6 @@ export const ch5: Chapter = {
           );
           armedUntil = performance.now() + T.armWindowMs;
           const generation = ++armGeneration;
-          ctx.audio.alarm();
-          ctx.speaker.say(
-            "HALCYON has armed the full purge window. Crew: hold VENT A plus SPACE, both touch vents, or A plus SPACE until progress reaches 100%.",
-            "urgent",
-          );
-          ctx.recorder.addHuman(
-            `Purge armed — ${T.armWindowMs / 1_000}-second crew window opened.`,
-          );
           if (handoffStatus)
             handoffStatus.textContent =
               "ARMED: begin a fresh two-control hold now and keep both held to 100%.";
@@ -340,10 +334,7 @@ export const ch5: Chapter = {
             armedUntil = 0;
             disarmTimer = null;
             if (ctx.store.get().flags[FLAGS.drivePurged] === true) return;
-            clearHeldInputs(
-              ctx,
-              "Arm window expired before a continuous two-control hold completed.",
-            );
+            clearHeldInputs(ctx, ARM_EXPIRED);
             if (handoffStatus)
               handoffStatus.textContent =
                 "Arm window expired. HALCYON can arm again.";
@@ -351,9 +342,17 @@ export const ch5: Chapter = {
               "Arm window expired. Release both controls; HALCYON can time another attempt.",
               "dry",
             );
-            ctx.recorder.addHuman("Purge arm window expired — retry required.");
+            ctx.recorder.addHuman(ARM_EXPIRED);
           }, T.armWindowMs);
           updateSurface();
+          ctx.audio.alarm();
+          ctx.speaker.say(
+            "HALCYON has armed the full purge window. Crew: hold VENT A plus SPACE, both touch vents, or A plus SPACE until progress reaches 100%.",
+            "urgent",
+          );
+          ctx.recorder.addHuman(
+            `Purge armed — ${T.armWindowMs / 1_000}-second crew window opened.`,
+          );
 
           return {
             ok: true,
@@ -445,7 +444,11 @@ export const ch5: Chapter = {
     );
     armCountdown = el(
       "p",
-      { class: "arm-countdown", "data-testid": "ch5-arm-countdown" },
+      {
+        class: "arm-countdown",
+        "data-testid": "ch5-arm-countdown",
+        role: "timer",
+      },
       "Not armed — acknowledge crew ready first.",
     );
     resetStatus = el(
@@ -465,6 +468,9 @@ export const ch5: Chapter = {
     readyButton.addEventListener("click", () => {
       crewReady = true;
       readyButton.disabled = true;
+      if (handoffStatus)
+        handoffStatus.textContent =
+          "CREW READY — hold both vents when this status reads ARMED.";
       if (crewReadyStatus)
         crewReadyStatus.textContent = `CREW READY — HALCYON may arm a full ${T.armWindowMs / 1_000}-second window.`;
       resetCause = "Crew ready. Keep both controls clear until HALCYON arms.";

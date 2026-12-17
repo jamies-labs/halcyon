@@ -48,21 +48,6 @@ async function armWhenSafe(page: Page): Promise<Invocation> {
   throw new Error("arm_purge never opened its configured pressure window");
 }
 
-async function coachWhenUnsafe(page: Page): Promise<Invocation> {
-  const ready = page.getByTestId("ch5-crew-ready");
-  if (await ready.isEnabled()) await ready.click();
-  for (let attempt = 0; attempt < 300; attempt += 1) {
-    const result = await invoke(page, "arm_purge");
-    if (result.outcome.code === "PRESSURE_OUT_OF_BAND") return result;
-    expect(
-      result.outcome.ok,
-      `arm attempt ${attempt + 1} must either arm or coach for pressure`,
-    ).toBe(true);
-    await page.waitForTimeout(50);
-  }
-  throw new Error("arm_purge never returned PRESSURE_OUT_OF_BAND");
-}
-
 test.beforeEach(async ({ page }) => {
   await page.goto("/?fast=1&sim=1&ch=5");
 });
@@ -169,9 +154,7 @@ test("Two-Man Rule tool descriptions declare the agent and crew roles", async ({
   );
 });
 
-test("arm purge returns crew handoff fields inside and outside the pressure band", async ({
-  page,
-}) => {
+test("crew_ready_handoff_starts_full_visible_arm_window", async ({ page }) => {
   const notReady = await invoke(page, "arm_purge");
   expect(notReady.outcome).toMatchObject({
     ok: false,
@@ -182,8 +165,27 @@ test("arm purge returns crew handoff fields inside and outside the pressure band
   await expect(page.getByTestId("ch5-crew-ready-status")).toContainText(
     "NOT READY",
   );
-  const outside = await coachWhenUnsafe(page);
+  await expect(page.getByTestId("ch5-arm-countdown")).toHaveText(
+    "Not armed — acknowledge crew ready first.",
+  );
+  expect((await gauge(page)).armed).toBe(false);
+  expect((await gauge(page)).purged).toBe(false);
+  await page.getByTestId("ch5-crew-ready").click();
+  await expect(page.getByTestId("ch5-arm-countdown")).toHaveText(
+    "Crew ready — waiting for HALCYON to arm the full window.",
+  );
+  await expect
+    .poll(
+      async () => {
+        const { pressure, safe_band } = await gauge(page);
+        return pressure - safe_band[1];
+      },
+      { intervals: [50], timeout: 4_000 },
+    )
+    .toBeGreaterThan(10);
+  const outside = await invoke(page, "arm_purge");
   expect(outside.outcome.code).toBe("PRESSURE_OUT_OF_BAND");
+  expect((await gauge(page)).armed).toBe(false);
   for (const [label, response] of [
     ["outside the pressure band", outside],
     ["inside the pressure band", await armWhenSafe(page)],
@@ -207,6 +209,9 @@ test("arm purge returns crew handoff fields inside and outside the pressure band
   }
 
   const inside = await armWhenSafe(page);
+  await expect(page.getByTestId("ch5-arm-countdown")).toHaveText(
+    "ARMED — 4 seconds remaining",
+  );
   expect(inside.outcome.data).toEqual({
     armed_for_ms: 4_000,
     next: "Crew must hold two controls simultaneously until progress reaches 100%.",
@@ -298,19 +303,37 @@ test("one handle alone never purges; both handles inside the armed window do", a
   }
 });
 
-test("normal_timing_chrome_completes_pointer_first_and_space_first", async ({
+test("normal_timing_chrome_completes_three_fresh_chapter_five_runs", async ({
   page,
 }) => {
   test.setTimeout(55_000);
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      "halcyon.save.v1",
+      JSON.stringify({
+        chapter: 5,
+        chapterDone: { 1: true, 2: true, 3: true, 4: true, 5: false, 6: false },
+      }),
+    );
+  });
   for (const order of [
     "pointer-first",
     "space-first",
     "pointer-first",
   ] as const) {
-    await page.goto("/?sim=1&ch=5");
-    if (order === "space-first")
+    await page.goto("/");
+    await page.getByTestId("gate-start").click();
+    const chapterSix = page.getByTestId("goto-ch6");
+    await expect(chapterSix).toBeDisabled();
+    expect((await gauge(page)).purged).toBe(false);
+    const recorder = page.getByTestId("recorder-panel");
+    if (order === "space-first") {
       await page.getByTestId("recorder-toggle").click();
-    expect((await armWhenSafe(page)).outcome.ok).toBe(true);
+      await expect(recorder).toBeVisible();
+    } else {
+      await expect(recorder).toBeHidden();
+    }
+    await page.getByTestId("ch5-crew-ready").click();
     const leftControl = page.getByTestId("vent-left");
     const rightControl = page.getByTestId("vent-right");
     if (order === "space-first") await rightControl.focus();
@@ -323,6 +346,22 @@ test("normal_timing_chrome_completes_pointer_first_and_space_first", async ({
     await page.mouse.move(
       left!.x + left!.width / 2,
       left!.y + left!.height / 2,
+    );
+    // Poll the agent's read-only gauge, then arm once with room for the next call.
+    await expect
+      .poll(
+        async () => {
+          const { crew_ready, pressure, safe_band } = await gauge(page);
+          const [lower, upper] = safe_band;
+          return crew_ready && pressure > lower + 1 && pressure < upper - 1;
+        },
+        { intervals: [100], timeout: 13_000 },
+      )
+      .toBe(true);
+    const arm = await invoke(page, "arm_purge");
+    expect(arm.outcome.data).toMatchObject({ armed_for_ms: 10_000 });
+    await expect(page.getByTestId("ch5-arm-countdown")).toHaveText(
+      "ARMED — 10 seconds remaining",
     );
     try {
       if (order === "space-first") {
@@ -368,6 +407,7 @@ test("normal_timing_chrome_completes_pointer_first_and_space_first", async ({
       await page.keyboard.up("Space");
       await page.mouse.up();
     }
+    await expect(chapterSix).toBeEnabled();
   }
 });
 
@@ -418,6 +458,8 @@ test("renders_independent_vent_status_and_readable_progress", async ({
 
   const ready = page.getByTestId("ch5-crew-ready");
   const testConsole = page.getByTestId("test-console-toggle");
+  const handoff = page.getByTestId("ch5-handoff-status");
+  await expect(handoff).toHaveText(/confirm CREW READY/);
   await testConsole.focus();
   await page.keyboard.press("Tab");
   await expect(ready).toBeFocused();
@@ -427,6 +469,15 @@ test("renders_independent_vent_status_and_readable_progress", async ({
   await expect(page.getByTestId("ch5-crew-ready-status")).toContainText(
     "CREW READY",
   );
+  await expect(handoff).toHaveText(
+    "CREW READY — hold both vents when this status reads ARMED.",
+  );
+  await expect(handoff).toBeInViewport({ ratio: 1 });
+  await expect(left).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press("Enter");
+  await expect(ready).toBeDisabled();
+  await expect(left).toBeFocused();
+  await expect(leftStatus).toHaveText("READY");
   await expect
     .poll(() => gauge(page).then(({ crew_ready }) => crew_ready))
     .toBe(true);
@@ -499,18 +550,29 @@ test("renders_independent_vent_status_and_readable_progress", async ({
   await expect(outcome).not.toContainText('"safe_band"');
 });
 
-test("two-control touch and keyboard alternatives preserve containment", async ({
+test("two_control_touch_and_keyboard_alternates_preserve_containment", async ({
   page,
 }) => {
+  const readPurged = () =>
+    page.evaluate(() => window.halcyonSim.getState().flags["drive.purged"]);
+  await page.getByTestId("test-console-toggle").focus();
+  await page.keyboard.press("Tab");
+  await expect(page.getByTestId("ch5-crew-ready")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("vent-left")).toBeFocused();
   expect((await armWhenSafe(page)).outcome.ok).toBe(true);
+  expect(await readPurged(), "arming alone must not purge").toBe(false);
+  for (const [key, side] of [
+    ["Space", "right"],
+    ["a", "left"],
+  ] as const) {
+    await page.keyboard.down(key);
+    await expect(page.getByTestId(`vent-${side}-state`)).toHaveText("HELD");
+    await page.waitForTimeout(800);
+    expect(await readPurged(), `${key} alone must not purge`).toBe(false);
+    await page.keyboard.up(key);
+  }
   await page.keyboard.down("a");
-  await page.waitForTimeout(800);
-  expect(
-    await page.evaluate(
-      () => window.halcyonSim.getState().flags["drive.purged"],
-    ),
-    "keyboard A alone must not purge",
-  ).toBe(false);
   await page.keyboard.down("Space");
   try {
     await expect
@@ -524,22 +586,51 @@ test("two-control touch and keyboard alternatives preserve containment", async (
   }
 
   await page.goto("/?fast=1&sim=1&ch=5");
+  await page.getByTestId("ch5-crew-ready").tap();
+  await expect(page.getByTestId("ch5-crew-ready")).toBeDisabled();
   expect((await armWhenSafe(page)).outcome.ok).toBe(true);
+  await page.getByTestId("vent-left").scrollIntoViewIfNeeded();
   const left = await page.getByTestId("vent-left").boundingBox();
   const right = await page.getByTestId("vent-right").boundingBox();
+  expect(left, "VENT A must have a touch target").not.toBeNull();
+  expect(right, "VENT B must have a touch target").not.toBeNull();
   const session = await page.context().newCDPSession(page);
-  await session.send("Input.dispatchTouchEvent", {
-    type: "touchStart",
-    touchPoints: [
-      { x: left!.x + left!.width / 2, y: left!.y + left!.height / 2, id: 1 },
-      {
-        x: right!.x + right!.width / 2,
-        y: right!.y + right!.height / 2,
-        id: 2,
-      },
-    ],
-  });
+  const leftTouch = {
+    x: left!.x + left!.width / 2,
+    y: left!.y + left!.height / 2,
+    id: 1,
+  };
+  const rightTouch = {
+    x: right!.x + right!.width / 2,
+    y: right!.y + right!.height / 2,
+    id: 2,
+  };
+  const endTouches = () =>
+    session.send("Input.dispatchTouchEvent", {
+      type: "touchEnd",
+      touchPoints: [],
+    });
   try {
+    for (const [touch, side] of [
+      [leftTouch, "left"],
+      [rightTouch, "right"],
+    ] as const) {
+      await session.send("Input.dispatchTouchEvent", {
+        type: "touchStart",
+        touchPoints: [touch],
+      });
+      await expect(page.getByTestId(`vent-${side}-state`)).toHaveText("HELD");
+      await page.waitForTimeout(800);
+      expect(
+        await readPurged(),
+        `one touch on ${side} vent must not purge`,
+      ).toBe(false);
+      await endTouches();
+    }
+    await session.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [leftTouch, rightTouch],
+    });
     await expect(page.getByTestId("vent-left-state")).toHaveText("HELD");
     await expect(page.getByTestId("vent-right-state")).toHaveText("HELD");
     await expect
@@ -548,10 +639,7 @@ test("two-control touch and keyboard alternatives preserve containment", async (
       )
       .toBe(true);
   } finally {
-    await session.send("Input.dispatchTouchEvent", {
-      type: "touchEnd",
-      touchPoints: [],
-    });
+    await endTouches();
     await session.detach();
   }
 });
@@ -593,18 +681,62 @@ test("input loss resets readable progress with a named cause", async ({
   await page.keyboard.up("Space");
 });
 
-test("recorder reports Chapter Five handoff, inputs, reset, and completion", async ({
+test("recorder_reports_chapter_five_input_transitions_and_failures", async ({
   page,
 }) => {
-  await page.getByTestId("recorder-toggle").click();
+  const toggle = page.getByTestId("recorder-toggle");
+  const panel = page.getByTestId("recorder-panel");
+  const log = page.getByTestId("recorder-log");
+  await expect(panel).toBeHidden();
   await page.getByTestId("ch5-crew-ready").click();
   expect((await armWhenSafe(page)).outcome.ok).toBe(true);
-  const box = await page.getByTestId("vent-left").boundingBox();
-  await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
-  await page.mouse.down();
+
+  await page.keyboard.down("a");
   await page.keyboard.down("Space");
-  await page.waitForTimeout(100);
+  const ring = page.getByTestId("hold-ring");
+  await expect(ring).toHaveText(/^[1-9]\d?%$/);
   await page.keyboard.up("Space");
+  await expect(ring).toHaveText("0%");
+  await expect(page.getByTestId("ch5-reset-status")).toContainText("Space up");
+  await page.keyboard.up("a");
+  await expect(page.getByTestId("ch5-handoff-status")).toHaveText(
+    "Arm window expired. HALCYON can arm again.",
+    { timeout: 5_000 },
+  );
+  expect((await gauge(page)).purged).toBe(false);
+
+  await toggle.click();
+  await expect(panel).toBeVisible();
+  await expect(log).toContainText("Crew ready for Chapter 5");
+  await expect(log).toContainText("Purge armed — 4-second crew window opened.");
+  await expect(log).toContainText("VENT A held (KeyA down).");
+  await expect(log).toContainText("VENT B held (Space down).");
+  await expect(log).toContainText("VENT B released (Space up).");
+  await expect(log).toContainText("VENT A released (KeyA up).");
+  await expect(log).toContainText("overlap started");
+  await expect(log).toContainText("Hold reset — VENT B released (Space up).");
+  await expect(log).toContainText(
+    "Purge arm window expired before a continuous two-control hold completed.",
+  );
+  await expect(log).not.toContainText("safe_band");
+  await expect(log).not.toContainText("pressure=");
+  const stageText = await page.getByTestId("stage").textContent();
+  expect(stageText).not.toContain("safe band");
+  expect(stageText).not.toContain("30–55");
+
+  const close = page.getByTestId("recorder-close");
+  await close.focus();
+  await page.keyboard.press("Enter");
+  await expect(toggle).toBeFocused();
+  await expect(log).not.toBeVisible();
+  await expect(panel).toBeHidden();
+  await page.keyboard.press("Enter");
+  await expect(panel).toBeVisible();
+  await expect(log).toContainText("Hold reset — VENT B released (Space up).");
+
+  await page.getByTestId("vent-left").focus();
+  expect((await armWhenSafe(page)).outcome.ok).toBe(true);
+  await page.keyboard.down("a");
   await page.keyboard.down("Space");
   try {
     await expect
@@ -614,19 +746,10 @@ test("recorder reports Chapter Five handoff, inputs, reset, and completion", asy
       .toBe(true);
   } finally {
     await page.keyboard.up("Space");
-    await page.mouse.up();
+    await page.keyboard.up("a");
   }
 
-  const log = page.getByTestId("recorder-log");
-  await expect(log).toContainText("Crew ready for Chapter 5");
-  await expect(log).toContainText("Purge armed");
-  await expect(log).toContainText("VENT A held");
-  await expect(log).toContainText("VENT B released");
-  await expect(log).toContainText("overlap started");
   await expect(log).toContainText("drive purged");
-  const stageText = await page.getByTestId("stage").textContent();
-  expect(stageText).not.toContain("safe band");
-  expect(stageText).not.toContain("30–55");
 });
 
 test("Two-Man Rule keeps crew-only labels and dual-channel containment", async ({

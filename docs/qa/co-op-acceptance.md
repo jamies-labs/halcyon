@@ -29,13 +29,13 @@ continue just because it requested one. The crew should perform the requested
 physical action only after the agent's tool response names it, and the agent
 should call the next tool only after the observable condition is true.
 
-| Chapter          | Crew action using real timings                                                                             | Expected agent wait                                                                                                                              |
-| ---------------- | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 1 — Contact      | Drag and hold the master breaker up for at least 300 ms.                                                   | Wait until the breaker scene shows mains energized, then complete the boot handshake inside the five-second mains window.                        |
-| 2 — Manifest     | Tap S1–S6 once, report the JAMMED section numbers in agent chat, then confirm the reachable flagged sections. | Wait for the crew's reported JAMMED hatches and physical deck-map confirmations before completing triage.                                      |
-| 3 — Power        | Hold each powered fuse for about one second after HALCYON has supplied a valid route.                       | Wait until every powered fuse is visibly SEATED and the bus is stable for ten seconds.                                                          |
-| 4 — Antenna      | Drag the dish to alignment and keep it there for 1.5 seconds.                                              | Wait for band LOCK and comms_online true before calling the communications tools.                                                                |
-| 5 — Two-Man Rule | Confirm CREW READY. After HALCYON arms, hold VENT A plus Space, both touch vents, or the A plus Space keyboard pair until progress reaches 100%. | Wait for crew readiness and safe pressure before arming, then wait for the readable hold to reach 100% within the full arm window. |
+| Chapter          | Crew action using real timings                                                                                                                                   | Expected agent wait                                                                                                                                                                    |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1 — Contact      | Drag and hold the master breaker up for at least 300 ms.                                                                                                         | Wait until the breaker scene shows mains energized, then complete the boot handshake inside the five-second mains window.                                                              |
+| 2 — Manifest     | Tap S1–S6 once, report the JAMMED section numbers in agent chat, then confirm the reachable flagged sections.                                                    | Wait for the crew's reported JAMMED hatches and physical deck-map confirmations before completing triage.                                                                              |
+| 3 — Power        | Hold each powered fuse for about one second after HALCYON has supplied a valid route.                                                                            | Wait until every powered fuse is visibly SEATED and the bus is stable for ten seconds.                                                                                                 |
+| 4 — Antenna      | Drag the dish to alignment and keep it there for 1.5 seconds.                                                                                                    | Wait for band LOCK and comms_online true before calling the communications tools.                                                                                                      |
+| 5 — Two-Man Rule | Confirm CREW READY. After HALCYON arms, hold VENT A plus Space, both touch vents, or the A plus Space keyboard pair until progress reaches 100%.                 | Wait for crew readiness and safe pressure before arming, then wait for the readable hold to reach 100% within the full arm window.                                                     |
 | 6 — Burn         | Prime eight injector beats and hold each shutter until it reads LATCHED · RELEASE. Only after `ignite_precheck` returns GO, hold the throttle for three seconds. | Wait for injector priming and both shutter latches before precheck; after GO, wait for the throttle completion before `execute_jump`. An early throttle hold is intentionally ignored. |
 
 The expected result is the Chapter 6 victory card and a flight-recorder replay
@@ -66,16 +66,36 @@ boundaries instead.
 
 ## Chapter 5 real-Chrome reliability matrix
 
-Run Chapter 5 three consecutive times from a fresh plain-URL campaign entry at
-normal timing. Keep `Flight recorder — mission history (optional)` closed for
-one run and open for one run. Across the three runs, verify pointer-first and
-Space-first ordering, pointer capture and release, lost capture or
-`pointercancel`, focus loss/window blur, Space repeat and release, a visible
-arm countdown, a named reset cause, and Chapter 6 unlocking without a retry.
+On Windows Chrome with the crew link established, enter Chapter 5 from a fresh
+plain-URL campaign three consecutive times at normal timing. Chapter 6 starts locked
+each time. Use pointer-first with the flight recorder closed, Space-first with it
+open, then pointer-first via the extension/remote-assisted connection to the same
+Chrome tab. Confirm the assisted agent discovers the actual `document.modelContext`
+tools and waits for the crew throughout the handoff.
 
-Repeat the successful hold with two simultaneous touch controls and with the
-keyboard-only A + Space pair. A single touch, key, or pointer must never purge.
-Use the same Windows Chrome profile through the extension/remote-assisted path
-for at least one run so the final sign-off covers real WebMCP rather than only
-the simulator shim. Opening or closing either optional surface must not change
-game state.
+1. HALCYON asks the crew to find both vents and confirm **CREW READY** when
+   their hands are in place. If called early, `arm_purge` returns
+   `CREW_NOT_READY` with a `human_action` and `wait_for`. The crew can read the
+   full window length on screen while waiting for the arm signal.
+2. HALCYON polls `read_gauge` until `crew_ready` is true and pressure is in the
+   tool's safe band. Only HALCYON calls `arm_purge`. Verify the countdown
+   starts at the advertised ten seconds. The crew starts at the on-page
+   **ARMED** signal without waiting for a separate chat reply.
+3. The crew starts VENT A and Space in the run's specified order and holds
+   both until the meter reaches 100%. Check that Chapter 6 unlocks on the
+   first hold in all three runs. Record the Chrome version, connection type,
+   recorder state, input order, and result for each run.
+
+Run cancellation and recovery checks separately from the three clean runs.
+With pointer capture active, move off the vent and release. Verify lost capture
+or `pointercancel` resets the hold. Switch windows during a hold to check
+focus loss/window blur, and check that Space repeat and release do not create
+a stuck hold. Let a window expire, check the visible reason and confirm the
+recorder shows the precise reset or expiry. Have HALCYON poll and arm again,
+then complete a fresh hold. Open and close the recorder to check that both
+states work and that the entries remain available without changing game state.
+
+Repeat with two simultaneous touch controls and with the keyboard-only A + Space
+pair. A single touch, key, or pointer must never purge. HALCYON still waits
+for the crew to hold both controls. The normal stage and mission history keep
+gauge readings and safe-band values on the agent side of the handoff.

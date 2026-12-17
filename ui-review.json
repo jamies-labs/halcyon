@@ -204,6 +204,9 @@
       "theme": "light",
       "ready_selector": "[data-testid=ch5-handoff-status]",
       "setup": {
+        "local_storage": {
+          "halcyon.save.v1": "{\"chapter\":5,\"chapterDone\":{\"1\":true,\"2\":true,\"3\":true,\"4\":true,\"5\":false,\"6\":false}}"
+        },
         "interactions": [
           {
             "action": "click",
@@ -218,15 +221,11 @@
             "selector": "[data-testid=ch5-crew-ready]"
           }
         ],
-        "settled_selector": "[data-testid=ch5-crew-ready-status]"
+        "settled_selector": "[data-testid=ch5-handoff-status]"
       },
       "covers": {
-        "requirementKeys": ["AC0"],
-        "changedPaths": [
-          "src/game/chapters/ch5_twoman.ts",
-          "src/styles.css",
-          "docs/qa/co-op-acceptance.md"
-        ],
+        "requirementKeys": ["AC0", "AC1", "AC2", "AC3", "AC4"],
+        "changedPaths": ["src/game/chapters/ch5_twoman.ts", "src/styles.css"],
         "triggerOnlyPaths": []
       }
     },

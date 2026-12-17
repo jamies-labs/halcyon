@@ -304,6 +304,69 @@ describe("Chapter 5 Two-Man Rule", () => {
     ).toBe("READY");
   });
 
+  it("opens the full readable countdown only after crew readiness and a safe arm call", async () => {
+    const { arm, control, ctx, key, pointer, progress, ready } =
+      mountTwoManRule();
+    const handoff = control("ch5-handoff-status");
+    const countdown = control("ch5-arm-countdown");
+    const windowSeconds = T.armWindowMs / 1_000;
+
+    expect(handoff.children[0]?.textContent).toContain("confirm CREW READY");
+    expect(await arm()).toMatchObject({ ok: false, code: "CREW_NOT_READY" });
+    expect(countdown.textContent).toBe(
+      "Not armed — acknowledge crew ready first.",
+    );
+
+    ready();
+    expect(handoff.textContent).toBe(
+      "CREW READY — hold both vents when this status reads ARMED.",
+    );
+    expect(control("ch5-crew-ready-status").textContent).toContain(
+      `full ${windowSeconds}-second window`,
+    );
+    await vi.advanceTimersByTimeAsync(T.armWindowMs + 1_000);
+    expect(countdown.textContent).toBe(
+      "Crew ready — waiting for HALCYON to arm the full window.",
+    );
+
+    vi.setSystemTime(7_000); // Safely inside the normal drive pressure band.
+    expect(await arm()).toMatchObject({
+      ok: true,
+      data: { armed_for_ms: T.armWindowMs },
+    });
+    expect(countdown.attributes.get("role")).toBe("timer");
+    await vi.advanceTimersByTimeAsync(250);
+    expect(countdown.textContent).toBe(
+      `ARMED — ${windowSeconds} seconds remaining`,
+    );
+    await vi.advanceTimersByTimeAsync(750);
+    expect(countdown.textContent).toBe(
+      `ARMED — ${windowSeconds - 1} seconds remaining`,
+    );
+    await vi.advanceTimersByTimeAsync(T.armWindowMs - 2_000);
+    pointer("left", "pointerdown");
+    key("keydown", "KeyA");
+    key("keydown");
+    await vi.advanceTimersByTimeAsync(999);
+    expect(countdown.textContent).toBe("ARMED — 1 second remaining");
+    expect(Number(progress())).toBeGreaterThan(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(handoff.textContent).toBe(
+      "Arm window expired. HALCYON can arm again.",
+    );
+    expect(ctx.store.get().flags["drive.purged"]).toBe(false);
+    expect(progress()).toBe("0");
+    expect(ctx.recorder.addHuman).toHaveBeenCalledWith(
+      "VENT A released (pointer) — Purge arm window expired before a continuous two-control hold completed.",
+    );
+    expect(ctx.recorder.addHuman).toHaveBeenCalledWith(
+      "VENT A released (keyboard) — Purge arm window expired before a continuous two-control hold completed.",
+    );
+    expect(ctx.recorder.addHuman).toHaveBeenCalledWith(
+      "Purge arm window expired before a continuous two-control hold completed.",
+    );
+  });
+
   it.each([
     ["pointerup", "pointer released"],
     ["pointerleave", "pointer left the vent"],
@@ -405,7 +468,7 @@ describe("Chapter 5 Two-Man Rule", () => {
   );
 
   it("keeps a vent held while its other active input remains down", async () => {
-    const { control, pointer, key, progress, state, reason, ready, arm } =
+    const { control, ctx, pointer, key, progress, state, reason, ready, arm } =
       mountTwoManRule();
     ready();
     expect((await arm()).ok).toBe(true);
@@ -419,11 +482,23 @@ describe("Chapter 5 Two-Man Rule", () => {
     expect(control("vent-right").hasPointerCapture(2)).toBe(false);
     expect(state("right")).toBe("HELD");
     expect(progress()).toBe(String(previousProgress));
+    expect(ctx.recorder.addHuman).toHaveBeenCalledWith(
+      "VENT B held (Space down).",
+    );
+    expect(ctx.recorder.addHuman).toHaveBeenCalledWith(
+      "VENT B released (pointer cancelled).",
+    );
+    expect(ctx.recorder.addHuman).not.toHaveBeenCalledWith(
+      expect.stringMatching(/^Hold reset/),
+    );
     key("keyup");
     expect(state("right")).toBe("RELEASED");
     expect(state("left")).toBe("HELD");
     expect(progress()).toBe("0");
     expect(reason()).toContain("Space up");
+    expect(ctx.recorder.addHuman).toHaveBeenLastCalledWith(
+      "Hold reset — VENT B released (Space up). Hold both vents again from 0%.",
+    );
   });
 
   it("declares the Two-Man Rule agent and crew handoff across tools, vents, and broadcast", async () => {
